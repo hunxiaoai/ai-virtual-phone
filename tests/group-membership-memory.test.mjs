@@ -1,0 +1,140 @@
+// Node 24+: real chat/offline storage logic, simulated persistence and minimal browser.
+import assert from 'node:assert/strict';
+import { registerHooks } from 'node:module';
+import { test } from 'node:test';
+import { canRoleKnowGroupEvent, groupMemoryParticipantsAtEvent } from '../lib/role-memory-scope.ts';
+
+const at = '2026-01-01T12:00:00.000Z';
+const session = (id, participantIds) => ({
+    id, contactId: 'contact-'+id, isGroup: true, participantIds, groupName: id,
+    updatedAt: at, unreadCount: 0, isPinned: false,
+});
+const message = (id, sessionId, extra = {}) => ({
+    id, sessionId, role: 'user', content: id, createdAt: at, status: 'sent', ...extra,
+});
+const f = globalThis.__groupMemoryStorage = {
+    kv: new Map(), messages: new Map(), sessions: new Map(),
+    original: [session('legacy',['a','b']),session('other',['a','c'])],
+    originalMessages: [message('old','legacy'),message('old-other','other')],
+};
+globalThis.window = new EventTarget();
+const mocks = {
+    'chat-db': `
+export const chatDb={};
+export const initChatDb=async()=>({messages:structuredClone(f.originalMessages),sessions:structuredClone(f.original),contacts:[]});
+export const dbPutMessage=m=>f.messages.set(m.id,structuredClone(m));
+export const dbPutMessages=ms=>ms.forEach(dbPutMessage);
+export const dbDeleteMessage=id=>f.messages.delete(id), dbDeleteMessagesBySession=id=>{}, dbDeleteMessagesByIds=ids=>ids.forEach(dbDeleteMessage);
+export const dbPutSessions=ss=>ss.forEach(s=>f.sessions.set(s.id,structuredClone(s)));
+export const dbReplaceSessions=ss=>{f.sessions.clear(); dbPutSessions(ss)};
+export const dbPutContacts=()=>{}, dbDeleteSession=()=>{}, dbReplaceContacts=()=>{};
+`,
+    'settings-storage': 'export const resolveUserIdentity=()=>({name:"User"});',
+    'character-storage': 'export const loadCharacters=()=>[];',
+    'kv-db': 'export const kvGet=k=>f.kv.get(k), kvSet=(k,v)=>f.kv.set(k,v), kvRemove=k=>f.kv.delete(k), registerKvMigration=()=>{}, registerDynamicPrefix=()=>{};',
+    'chat-plugin-hooks': 'export const emitChatPluginEvent=()=>{}, runChatPluginTransformSync=(kind,value)=>value;',
+    'rich-message-parser': 'export const parseAIResponse=()=>[];',
+    'text-tool-protocol': 'export const extractTextToolDirectiveText=()=>"";',
+    'llm-prompt-assembler': 'export const formatChatTimestamp=t=>t;',
+    'chat-session-remove': 'export const removeChatSessionCompletely=id=>{};',
+};
+const real = new Set(['chat-storage','chat-offline-storage','offline-prompt-builder','chat-session-merge','role-memory-scope']);
+const hooks = registerHooks({
+    resolve(specifier, context, next) {
+        if ([...real].some(name=>context.parentURL?.endsWith('/lib/'+name+'.ts')) && specifier.startsWith('./')) {
+            const name=specifier.slice(2);
+            if(real.has(name)) return next(specifier+'.ts',context);
+            if(!Object.hasOwn(mocks,name)) throw Error('Unmocked dependency: '+name);
+            return {url:'data:text/javascript,'+encodeURIComponent('const f=globalThis.__groupMemoryStorage;\n'+mocks[name]),shortCircuit:true};
+        }
+        return next(specifier,context);
+    },
+});
+const chat=await import('../lib/chat-storage.ts');
+const offline=await import('../lib/chat-offline-storage.ts');
+const {buildOfflinePromptHistory}=await import('../lib/offline-prompt-builder.ts');
+const {mergeDuplicateSessionGroup}=await import('../lib/chat-session-merge.ts');
+hooks.deregister();
+await chat.hydrateChatStorage();
+const find=id=>chat.loadChatSessions().find(s=>s.id===id);
+const change=(id,ids)=>{
+    // Match the real group-admin save pattern (in-place replacement of an array entry).
+    const all=chat.loadChatSessions();
+    const i=all.findIndex(s=>s.id===id);
+    all[i]={...all[i],participantIds:ids};
+    chat.saveChatSessions(all);
+};
+const push=(sessionId,content,extra={})=>chat.pushChatMessage({sessionId,content,role:'user',...extra});
+const turn=(sessionId,summary)=>offline.appendChatOfflineTurn({sessionId,userContent:'u',assistantContent:'a',summary,summaryTag:'summary'});
+
+test('hydration freezes legacy roster before membership changes; new message uses current members',()=>{
+    assert.deepEqual(find('legacy').groupMemoryLegacyParticipantIds,['a','b']);
+    assert.deepEqual(f.sessions.get('legacy').groupMemoryLegacyParticipantIds,['a','b']);
+    const before=push('legacy','first');
+    change('legacy',['a','c']);
+    const after=push('legacy','second');
+    assert.deepEqual(before.groupMemoryParticipantIds,['a','b']);
+    assert.deepEqual(after.groupMemoryParticipantIds,['a','c']);
+    assert.deepEqual(f.messages.get(after.id).groupMemoryParticipantIds,['a','c']);
+    const old=chat.loadChatMessages('legacy').find(m=>m.id==='old');
+    assert.ok(canRoleKnowGroupEvent(find('legacy'),old,'b'));
+    assert.ok(!canRoleKnowGroupEvent(find('legacy'),old,'c'));
+    assert.ok(!canRoleKnowGroupEvent(find('legacy'),after,'b'));
+});
+test('offline round snapshots survive storage, edit, exit, rejoin and prompt history reconstruction',()=>{
+    const first=turn('legacy','offline-ac');
+    change('legacy',['a','b']);
+    const second=turn('legacy','offline-ab');
+    assert.deepEqual(first.groupMemoryParticipantIds,['a','c']);
+    assert.deepEqual(second.groupMemoryParticipantIds,['a','b']);
+    offline.updateChatOfflineTurn('legacy',first.id,{summary:'offline-ac edited'});
+    const turns=offline.loadChatOfflineTurns('legacy');
+    assert.deepEqual(turns.find(t=>t.id===first.id).groupMemoryParticipantIds,['a','c']);
+    const remembered=id=>offline.loadChatOfflineProjectionEntries(id).map(e=>e.content).join(' ');
+    assert.match(remembered('c'),/offline ac edited/);
+    assert.doesNotMatch(remembered('c'),/offline ab/);
+    assert.match(remembered('b'),/offline ab/);
+    assert.doesNotMatch(remembered('b'),/offline ac/);
+    const history=buildOfflinePromptHistory(find('legacy'),turns,'new pending');
+    assert.deepEqual(history.find(m=>m.id===first.id+'_assistant').groupMemoryParticipantIds,['a','c']);
+    assert.deepEqual(history.at(-1).groupMemoryParticipantIds,['a','b']);
+});
+test('editing and splitting old messages preserves original audience',()=>{
+    const original=push('legacy','original');
+    change('legacy',['a','c']);
+    chat.updateChatMessage(original.id,{content:'edited'});
+    const parts=chat.replaceMessageWithParts(original.id,[{content:'x'},{content:'y'}]);
+    assert.equal(parts.length,2);
+    for(const part of parts) assert.deepEqual(part.groupMemoryParticipantIds,['a','b']);
+});
+test('mixed-audience edits cannot expand audience for rewritten batch or round',()=>{
+    const group='legacy';
+    push(group,'first batch',{role:'assistant',responseBatchId:'batch',responseRoundId:'round'});
+    change(group,['a','b']);
+    push(group,'second batch',{role:'assistant',responseBatchId:'batch',responseRoundId:'round'});
+    const parts=chat.replaceResponseBatchWithParts(group,'batch','edited',[{content:'edited'}],{toolCallContent:'tool'});
+    assert.equal(parts.length,2);
+    for(const part of parts) assert.deepEqual(part.groupMemoryParticipantIds,['a']);
+    const round=chat.replaceGroupResponseRound(group,'round','new',[{content:'new'}]);
+    assert.equal(round.length,1);
+    assert.deepEqual(round[0].groupMemoryParticipantIds,['a']);
+});
+test('merging current matching groups preserves source legacy scope for online and offline records',()=>{
+    change('other',['a','b']);
+    offline.saveChatOfflineTurns('other',[{id:'old-turn',sessionId:'other',userContent:'old',assistantContent:'old',summary:'historic-c',summaryTag:'summary',createdAt:at}]);
+    mergeDuplicateSessionGroup({sessions:[find('legacy'),find('other')]});
+    const moved=chat.loadChatMessages('legacy').find(m=>m.id==='old-other');
+    assert.deepEqual(moved.groupMemoryParticipantIds,['a','c']);
+    const movedTurn=offline.loadChatOfflineTurns('legacy').find(t=>t.id==='old-turn');
+    assert.deepEqual(movedTurn.groupMemoryParticipantIds,['a','c']);
+});
+test('empty audience is explicit, and new group records do not alter private chat',()=>{
+    const group=chat.createGroupSession('empty',[]);
+    const empty=push(group.id,'empty');
+    assert.deepEqual(empty.groupMemoryParticipantIds,[]);
+    change(group.id,['a']);
+    assert.deepEqual(groupMemoryParticipantsAtEvent(find(group.id),empty),[]);
+    const direct=chat.createOrGetSession('a');
+    const privateMessage=push(direct.id,'private');
+    assert.equal(privateMessage.groupMemoryParticipantIds,undefined);
+});

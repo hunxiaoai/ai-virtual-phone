@@ -49,7 +49,7 @@ const mock = {
     'character-world-storage': 'export const canCharacterSeeMomentPost=()=>true, getVisibleMomentCommentsForCharacter=(post,id,comments)=>comments.filter(c=>!c.visibleTo||c.visibleTo.includes(id)), getVisibleMomentLikesForCharacter=(post,id,likes)=>likes.filter(l=>!l.visibleTo||l.visibleTo.includes(id));',
     'chat-share': 'export const formatXiaohongshuShareForPrompt=()=>"";',
     'shopping-payment-request': 'export const formatShoppingPaymentRequestHistory=()=>"";',
-    'chat-offline-storage': `export const loadChatOfflineProjectionEntries=(id,options)=>f.offline.filter(e=>e.sessionId!==options?.excludeSessionId && f.sessions.some(s=>s.id===e.sessionId && (s.contactId===id||s.participantIds?.includes(id))));`,
+    'chat-offline-storage': `export const loadChatOfflineProjectionEntries=(id,options)=>f.offline.filter(e=>e.sessionId!==options?.excludeSessionId && f.sessions.some(s=>s.id===e.sessionId && (s.contactId===id||(e.groupMemoryParticipantIds??s.groupMemoryLegacyParticipantIds??s.participantIds)?.includes(id))));`,
 };
 for (const [moduleName, ...exports] of [
     ['story-storage', 'loadStoryProjectionEntries'], ['vn-storage', 'loadVnProjectionEntries'],
@@ -205,4 +205,50 @@ test('actual timeline generates distinct stable receipts for visible simultaneou
         assert.equal(next.timestamp,a.timestamp);
         assert.equal(next.summaryActivityKeys.length,4);
     }finally{delete f.posts;delete f.comments;}
+});
+
+test('new and former members see only events within their historical scopes', () => {
+    const groupId = 'changed-roster';
+    const group = { id: groupId, isGroup: true, groupName: 'Changed', participantIds: ['a','c'], groupMemoryLegacyParticipantIds: ['a','b'] };
+    sessions.push(group);
+    messages[groupId] = [
+        msg('old-roster', groupId, 'old audience fact', at(11)),
+        msg('new-roster', groupId, 'new audience fact', at(12), { groupMemoryParticipantIds: ['a','c'] }),
+        msg('old-retracted', groupId, 'hidden old fact', at(13), { groupMemoryParticipantIds: ['a','b'], isRetracted: true }),
+    ];
+    try {
+        const b = loadNativeTimeline('b').filter(e=>e.groupSessionId===groupId);
+        const c = loadNativeTimeline('c').filter(e=>e.groupSessionId===groupId);
+        assert.deepEqual(b.map(e=>e.id), ['old-roster']);
+        assert.deepEqual(c.map(e=>e.id), ['new-roster']);
+        const single = prepareShortTermContext('c', 'group_chat', {history:messages[groupId]});
+        assert.doesNotMatch(single.memoryRecallContext, /old audience fact|hidden old fact/);
+        const multiple = groupContext(groupId,['a','c']);
+        assert.deepEqual(multiple.truncatedHistory.map(e=>e.id),['new-roster']);
+        assert.match(rendered(multiple), /仅以下角色知晓此记忆：A；[^\n]+\n[^\n]*old audience fact/);
+        assert.doesNotMatch(rendered(multiple), /hidden old fact/);
+        group.participantIds=['a','b','c'];
+        assert.ok(!loadNativeTimeline('b').some(e=>e.id==='new-roster'));
+        assert.ok(!loadNativeTimeline('c').some(e=>e.id==='old-roster'));
+    } finally { sessions.pop(); delete messages[groupId]; }
+});
+
+test('offline current group preserves restricted old summaries, but not as common raw dialogue',()=>{
+    const groupId='offline-changed';
+    const f=globalThis.__roleMemoryFixture;
+    sessions.push({id:groupId,isGroup:true,participantIds:['a','c'],groupMemoryLegacyParticipantIds:['a','b']});
+    const hidden={id:'chat_offline_projection_turn-old',sessionId:groupId,groupSessionId:groupId,timestamp:at(11),content:'old offline scope',groupMemoryParticipantIds:['a','b']};
+    const common={id:'chat_offline_projection_turn-new',sessionId:groupId,groupSessionId:groupId,timestamp:at(12),content:'new offline scope',groupMemoryParticipantIds:['a','c']};
+    f.offline.push(hidden,common);
+    try {
+        const history=[
+            msg('turn-old_user',groupId,'old input',at(10),{groupMemoryParticipantIds:['a','b']}),
+            msg('turn-old_assistant',groupId,'old full text',at(11),{role:'assistant',groupMemoryParticipantIds:['a','b']}),
+            msg('turn-new_assistant',groupId,'new full text',at(12),{role:'assistant',groupMemoryParticipantIds:['a','c']}),
+        ];
+        const result=prepareGroupShortTermContext(['a','c'],history,{excludeOfflineSessionId:groupId});
+        assert.deepEqual(result.truncatedHistory.map(e=>e.id),['turn-new_assistant']);
+        assert.match(rendered(result),/仅以下角色知晓此记忆：A；[^\n]+\n[^\n]*old offline scope/);
+        assert.doesNotMatch(rendered(result),/new offline scope|old full text/);
+    } finally {sessions.pop(); f.offline.splice(-2);}
 });

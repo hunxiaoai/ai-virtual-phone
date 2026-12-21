@@ -14,6 +14,8 @@ import { emitChatPluginEvent, runChatPluginTransformSync } from "./chat-plugin-h
 import { parseAIResponse } from "./rich-message-parser";
 import { extractTextToolDirectiveText } from "./text-tool-protocol";
 
+import { groupMemoryParticipantsAtEvent, normalizeGroupMemoryParticipants, sharedGroupMemoryParticipants, snapshotGroupMemoryParticipants } from "./role-memory-scope";
+
 export const DEFAULT_VISION_IMAGE_PROMPT_LIMIT = 1;
 export const MAX_VISION_IMAGE_PROMPT_LIMIT = 20;
 export const CHAT_INITIAL_VISIBLE_MESSAGE_COUNT = 50;
@@ -70,6 +72,8 @@ export type ChatSession = {
     isGroup?: boolean;
     groupName?: string;
     participantIds?: string[]; // characterId array
+    /** Initial known roster for pre-upgrade messages without an audience snapshot. */
+    groupMemoryLegacyParticipantIds?: string[];
     groupVideoBackgrounds?: Record<string, string>; // characterId|"self" → image ID
     // Group admin fields ("self" = the user)
     groupOwnerId?: string; // "self" | characterId; legacy groups default to "self", spectator groups to first member
@@ -94,6 +98,8 @@ export type ChatMessage = {
     status: ChatMessageStatus;
     createdAt: string; // ISO date
     order?: number; // Stable per-session display order
+    /** Character IDs in the group at persistence time. */
+    groupMemoryParticipantIds?: string[];
     responseBatchId?: string; // Assistant raw-response batch id
     rawResponseText?: string; // Assistant raw response before parsing/splitting
     responseRoundId?: string; // Group-chat whole-round id shared across all bubbles in one assistant turn
@@ -636,9 +642,12 @@ function normalizeChatSessions(sessions: ChatSession[]): NormalizedSessionList {
             changed = true;
             continue;
         }
-        const item = id === session.id && contactId === session.contactId
+        let item = id === session.id && contactId === session.contactId
             ? session
             : { ...session, id, contactId };
+        if (item.isGroup && !Array.isArray(item.groupMemoryLegacyParticipantIds)) {
+            item = { ...item, groupMemoryLegacyParticipantIds: snapshotGroupMemoryParticipants(item) };
+        }
         const existing = byId.get(id);
         if (!existing) {
             byId.set(id, item);
@@ -912,6 +921,7 @@ function normalizeLegacyTextToolHistory(messages: ChatMessage[]): {
             mediaType: "tool_call",
             senderCharacterId: current.senderCharacterId,
             senderName: current.senderName,
+            groupMemoryParticipantIds: current.groupMemoryParticipantIds,
         };
         added.push(toolCall);
         byId.set(toolCall.id, toolCall);
@@ -1045,7 +1055,16 @@ export function loadChatSessions(): ChatSession[] {
 }
 
 export function saveChatSessions(sessions: ChatSession[]) {
-    const normalized = normalizeChatSessions(sessions);
+    // Keep the initial roster even if a stale settings object is saved later.
+    const oldById = new Map(_sessionsCache.map(session => [session.id, session]));
+    const withLegacyRosters = sessions.map(session => {
+        const old = oldById.get(session.id);
+        const legacy = normalizeGroupMemoryParticipants(old?.groupMemoryLegacyParticipantIds);
+        return session.isGroup && legacy && session.groupMemoryLegacyParticipantIds !== old?.groupMemoryLegacyParticipantIds
+            ? { ...session, groupMemoryLegacyParticipantIds: legacy }
+            : session;
+    });
+    const normalized = normalizeChatSessions(withLegacyRosters);
     const redirectedMessages = redirectMessagesToPreferredSessions(normalized.redirects);
     const refreshed = refreshSessionPreviewMetadata(normalized.items);
     _sessionsCache = refreshed.items;
@@ -1092,6 +1111,7 @@ export function createGroupSession(groupName: string, participantIds: string[], 
         isGroup: true,
         groupName,
         participantIds,
+        groupMemoryLegacyParticipantIds: normalizeGroupMemoryParticipants(participantIds),
         // 围观群用户不在群内，群主落在第一位成员头上
         groupOwnerId: isSpectator ? participantIds[0] : "self",
         ...(isSpectator ? { isSpectator: true } : {}),
@@ -1113,9 +1133,13 @@ export function deleteChatSession(sessionId: string) {
 export function reassignChatSessionMessages(fromSessionId: string, toSessionId: string): number {
     if (fromSessionId === toSessionId) return 0;
     const changed: ChatMessage[] = [];
+    const sourceSession = _sessionsCache.find(session => session.id === fromSessionId);
     _messagesCache = _messagesCache.map(message => {
         if (message.sessionId !== fromSessionId) return message;
-        const updated = { ...message, sessionId: toSessionId };
+        const updated = {
+            ...message, sessionId: toSessionId,
+            groupMemoryParticipantIds: groupMemoryParticipantsAtEvent(sourceSession, message) ?? message.groupMemoryParticipantIds,
+        };
         changed.push(updated);
         return updated;
     });
@@ -1166,6 +1190,10 @@ export function pushChatMessage(msg: Omit<ChatMessage, "id" | "createdAt" | "sta
         newMsg = pluginResult.message;
     }
 
+    const group = _sessionsCache.find(session => session.id === newMsg.sessionId);
+    if (group?.isGroup) {
+        newMsg = { ...newMsg, groupMemoryParticipantIds: snapshotGroupMemoryParticipants(group) };
+    }
     _messagesCache.push(newMsg);
     dbPutMessage(newMsg);
 
@@ -1925,6 +1953,7 @@ export function replaceMessageWithParts(
         const newMsg: ChatMessage = {
             id: `${originalId}_p${i}`,
             sessionId: original.sessionId,
+            groupMemoryParticipantIds: original.groupMemoryParticipantIds,
             role: original.role,
             content: parts[i].content,
             mediaType: parts[i].mediaType,
@@ -1981,6 +2010,7 @@ export function replaceResponseBatchWithParts(
     if (batchMessages.length === 0) return [];
 
     const firstMessage = batchMessages[0];
+    const groupMemoryParticipantIds = sharedGroupMemoryParticipants(_sessionsCache.find(session => session.id === sessionId), batchMessages);
     const baseOrder = getStableMessageOrder(firstMessage) ?? getNextMessageOrder(sessionId);
     const insertIdx = _messagesCache.findIndex(m => m.id === firstMessage.id);
     if (insertIdx === -1) return [];
@@ -1994,6 +2024,7 @@ export function replaceResponseBatchWithParts(
         id: createMessageId(),
         sessionId,
         role: firstMessage.role,
+        groupMemoryParticipantIds,
         content: part.content,
         mediaType: part.mediaType,
         origin: firstMessage.origin,
@@ -2024,6 +2055,7 @@ export function replaceResponseBatchWithParts(
             id: createMessageId(),
             sessionId,
             role: "assistant",
+            groupMemoryParticipantIds,
             content: toolCallContent,
             mediaType: "tool_call",
             status: firstMessage.status,
@@ -2103,6 +2135,7 @@ export function replaceGroupResponseRound(
     if (roundMessages.length === 0) return [];
 
     const firstMessage = roundMessages[0];
+    const groupMemoryParticipantIds = sharedGroupMemoryParticipants(_sessionsCache.find(session => session.id === sessionId), roundMessages);
     const baseOrder = getStableMessageOrder(firstMessage) ?? getNextMessageOrder(sessionId);
     const insertIdx = _messagesCache.findIndex(m => m.id === firstMessage.id);
     if (insertIdx === -1) return [];
@@ -2116,6 +2149,7 @@ export function replaceGroupResponseRound(
         id: createMessageId(),
         sessionId,
         role: firstMessage.role,
+        groupMemoryParticipantIds,
         content: msg.content,
         mediaType: msg.mediaType,
         origin: firstMessage.origin,

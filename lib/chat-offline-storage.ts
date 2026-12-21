@@ -1,3 +1,4 @@
+import { canRoleKnowGroupEvent, normalizeGroupMemoryParticipants, snapshotGroupMemoryParticipants } from "./role-memory-scope";
 import { loadChatSessions } from "./chat-storage";
 import { formatChatTimestamp } from "./llm-prompt-assembler";
 import { kvGet, kvRemove, kvSet, registerDynamicPrefix } from "./kv-db";
@@ -17,6 +18,7 @@ export type ChatOfflineTurn = {
     thinkingText?: string; // 预设格式 <thinking> 标签解析出的思维链（展示优先于 reasoningText）
     thinkingTag?: string; // 实际用于提取思维链的标签名（preset.thinking_tag 或默认 thinking）
     createdAt: string;
+    groupMemoryParticipantIds?: string[];
 };
 
 export type ChatOfflineProjectionEntry = {
@@ -62,6 +64,7 @@ function normalizeTurn(value: unknown): ChatOfflineTurn | null {
         thinkingText: typeof item.thinkingText === "string" ? item.thinkingText : undefined,
         thinkingTag: typeof item.thinkingTag === "string" ? item.thinkingTag : undefined,
         createdAt: item.createdAt,
+        groupMemoryParticipantIds: normalizeGroupMemoryParticipants(item.groupMemoryParticipantIds),
     };
 }
 
@@ -114,6 +117,7 @@ export function appendChatOfflineTurn(input: {
         thinkingText: input.thinkingText,
         thinkingTag: input.thinkingTag,
         createdAt: new Date().toISOString(),
+        groupMemoryParticipantIds: snapshotGroupMemoryParticipants(loadChatSessions().find(session => session.id === input.sessionId)),
     };
     saveChatOfflineTurns(input.sessionId, [...loadChatOfflineTurns(input.sessionId), turn]);
     return turn;
@@ -170,13 +174,14 @@ export function loadChatOfflineProjectionEntries(
 ): ChatOfflineProjectionEntry[] {
     const sessions = loadChatSessions().filter((session) => {
         if (session.id === options?.excludeSessionId) return false;
-        if (session.isGroup) return session.participantIds?.includes(characterId);
+        if (session.isGroup) return true;
         return session.contactId === characterId;
     });
 
     const entries: ChatOfflineProjectionEntry[] = [];
     for (const session of sessions) {
         for (const turn of loadChatOfflineTurns(session.id)) {
+            if (!canRoleKnowGroupEvent(session, turn, characterId)) continue;
             if (options?.afterTimestamp && turn.createdAt <= options.afterTimestamp) continue;
             const summaryText = compactProjectionText(turn.summary, 500);
             if (!summaryText) continue;

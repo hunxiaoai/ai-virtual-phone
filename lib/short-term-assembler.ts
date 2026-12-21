@@ -5,7 +5,7 @@
 
 import { isReadingDiscussMessage, isSystemInstructionMessage, loadChatSessions, loadChatMessages, type ChatMessage } from "./chat-storage";
 import { buildGroupAdminBracketText } from "./group-admin";
-import { isGroupMemoryEvent, mergeRoleMemoryEntries, roleMemoryEventKey } from "./role-memory-scope";
+import { canRoleKnowGroupEvent, filterGroupMemoryHistory, isGroupMemoryEvent, mergeRoleMemoryEntries, roleMemoryEventKey } from "./role-memory-scope";
 import { loadMomentPosts, loadMomentComments } from "./moments-storage";
 import { loadCharacters } from "./character-storage";
 import { resolveUserIdentity } from "./settings-storage";
@@ -181,14 +181,15 @@ export function loadNativeTimeline(
 
     // ── Chat messages ──
     const sessions = loadChatSessions();
-    // Include direct chat session AND group sessions where this character participates
+    // Include direct chat and all historically visible group events.
     const session = sessions.find(s => !s.isGroup && s.contactId === characterId);
-    const groupSessions = sessions.filter(s => s.isGroup && s.participantIds?.includes(characterId));
+    const groupSessions = sessions.filter(s => s.isGroup);
 
     // Process group sessions
     for (const gs of groupSessions) {
         const messages = loadChatMessages(gs.id);
         for (const msg of messages) {
+            if (!canRoleKnowGroupEvent(gs, msg, characterId)) continue;
             if (msg.isRetracted) continue;
             if (isPromptHiddenChatMessage(msg)) continue;
             if (options?.afterTimestamp && msg.createdAt <= options.afterTimestamp) continue;
@@ -1009,7 +1010,7 @@ export function prepareShortTermContext(
     const wbActivationContext = timeline.slice(-10).map(e => e.content).join("\n");
     const budget = memConfig.shortTermTokenBudget;
     const currentTag = getFeatureTag(appId);
-    const history = options?.history ?? [];
+    const history = filterGroupMemoryHistory(options?.history ?? [], loadChatSessions(), [characterId]);
     const memoryRecallContext = buildMemoryRecallContext(timeline, history);
     const characterName = loadCharacters().find(c => c.id === characterId)?.name ?? "角色";
     const wrapsCurrentHistory = appId === "chat" || appId === "group_chat" || appId === "story" || appId === "vn" || appId === "adventure";
@@ -1247,6 +1248,18 @@ export function prepareGroupShortTermContext(
     unifiedRecentItems: UnifiedRecentItem[];
 } {
     const uniqueCharacterIds = [...new Set(characterIds)];
+    const rawHistory = history;
+    history = filterGroupMemoryHistory(history, loadChatSessions(), uniqueCharacterIds);
+    const sharedHistoryIds = new Set(history.map(msg => msg.id));
+    // Preserve previously visible online events as scoped memory, not common
+    // dialogue. Only reintroduce events from the supplied current history.
+    const restrictedCurrentIds = new Set(rawHistory
+        .filter(msg => msg.sessionId === options?.excludeGroupSessionId && !msg.isRetracted && !sharedHistoryIds.has(msg.id))
+        .map(msg => msg.id));
+    const restrictedOfflineProjectionIds = new Set(rawHistory
+        .filter(msg => msg.sessionId === options?.excludeOfflineSessionId && msg.role === "assistant"
+            && !msg.isRetracted && msg.id.endsWith("_assistant") && !sharedHistoryIds.has(msg.id))
+        .map(msg => `chat_offline_projection_${msg.id.slice(0, -"_assistant".length)}`));
     const roleTimelines: { characterId: string; entries: NativeTimelineEntry[] }[] = [];
     const timeAware = resolvePromptTimeAware(options?.timeAware);
     const memConfig = loadMemoryConfig();
@@ -1256,7 +1269,7 @@ export function prepareGroupShortTermContext(
         let timeline = loadNativeTimeline(characterId, {
             userName: options?.userName,
             appId: "group_chat",
-            excludeOfflineSessionId: options?.excludeOfflineSessionId,
+            excludeOfflineSessionId: restrictedOfflineProjectionIds.size ? undefined : options?.excludeOfflineSessionId,
             timeAware,
             promptTimestampOptions: options?.promptTimestampOptions,
         });
@@ -1264,6 +1277,12 @@ export function prepareGroupShortTermContext(
         timeline = timeline.filter(entry => !(
             entry.sourceApp === "chat" && entry.sourceDetail === "group"
             && options?.excludeGroupSessionId && entry.groupSessionId === options.excludeGroupSessionId
+            && !restrictedCurrentIds.has(entry.id)
+        ));
+        timeline = timeline.filter(entry => !(
+            isChatOfflineEntry(entry) && options?.excludeOfflineSessionId
+            && entry.sessionId === options.excludeOfflineSessionId
+            && !restrictedOfflineProjectionIds.has(entry.id)
         ));
         roleTimelines.push({ characterId, entries: timeline });
     }

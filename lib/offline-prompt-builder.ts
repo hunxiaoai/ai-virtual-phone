@@ -4,6 +4,7 @@
 // / generateGroupOfflineChatCompletion）完全一致。
 // chat-room（真实发送）与提示词查看器（预览）共用本模块，保证「预览 = 即将发出的提示词」。
 
+import { snapshotGroupMemoryParticipants } from "./role-memory-scope";
 import type { ChatSession, ChatMessage } from "./chat-storage";
 import type { ChatOfflineTurn } from "./chat-offline-storage";
 
@@ -45,6 +46,7 @@ export function buildOfflinePromptHistory(
                 content: turn.userContent,
                 status: "sent",
                 createdAt: userAt,
+                groupMemoryParticipantIds: turn.groupMemoryParticipantIds,
             });
         }
         history.push({
@@ -54,6 +56,7 @@ export function buildOfflinePromptHistory(
             content: formatOfflineTurnXml(turn),
             status: "sent",
             createdAt: assistantAt,
+            groupMemoryParticipantIds: turn.groupMemoryParticipantIds,
             ...(session.isGroup ? { senderName: session.groupName || "群聊线下" } : {}),
         });
     }
@@ -65,6 +68,7 @@ export function buildOfflinePromptHistory(
             content: pendingUserContent.trim(),
             status: "sent",
             createdAt: new Date().toISOString(),
+            groupMemoryParticipantIds: snapshotGroupMemoryParticipants(session),
         });
     }
     return history;

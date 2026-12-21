@@ -3,6 +3,7 @@
 // 合并 = 线上消息 + 线下记录全部并入最近活跃的那个会话，其余会话走一站式删除。
 // 用户可以按组选择合并或保留；选了「不合并」的组记签名，成员不变就不再提醒。
 
+import { groupMemoryParticipantsAtEvent } from "./role-memory-scope";
 import { loadCharacters } from "./character-storage";
 import { getLastChatOfflineTurn, loadChatOfflineTurns, saveChatOfflineTurns } from "./chat-offline-storage";
 import { removeChatSessionCompletely } from "./chat-session-remove";
@@ -133,7 +134,10 @@ export function mergeDuplicateSessionGroup(group: DuplicateSessionGroup): void {
         if (sourceTurns.length > 0) {
             saveChatOfflineTurns(target.id, [
                 ...loadChatOfflineTurns(target.id),
-                ...sourceTurns.map(turn => ({ ...turn, sessionId: target.id })),
+                ...sourceTurns.map(turn => ({
+                    ...turn, sessionId: target.id,
+                    groupMemoryParticipantIds: groupMemoryParticipantsAtEvent(source, turn) ?? turn.groupMemoryParticipantIds,
+                })),
             ]);
         }
         // 剩下的空壳连同散装状态一并清掉
