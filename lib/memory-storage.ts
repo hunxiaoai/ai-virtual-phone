@@ -56,13 +56,14 @@ function runRequest<T>(req: IDBRequest<T>): Promise<T> {
 
 export async function saveMemoryEntry(entry: MemoryEntry): Promise<void> {
     const db = await openDb();
-    if (!db) return;
+    if (!db) throw new Error("记忆数据库不可用，未保存记忆");
     try {
         const tx = db.transaction(STORE_NAME, "readwrite");
         tx.objectStore(STORE_NAME).put(entry);
         await new Promise<void>((res, rej) => {
             tx.oncomplete = () => res();
             tx.onerror = () => rej(tx.error);
+            tx.onabort = () => rej(tx.error ?? new Error("记忆保存事务已取消"));
         });
     } finally {
         db.close();
@@ -222,6 +223,12 @@ export function resetEventCounter(characterId: string): void {
     kvSet(EVENT_COUNTER_PREFIX + characterId, "0");
 }
 
+/** Consume only the counter snapshot processed by a successful summary. */
+export function consumeEventCounter(characterId: string, count: number): void {
+    if (typeof window === "undefined") return;
+    kvSet(EVENT_COUNTER_PREFIX + characterId, String(Math.max(0, getEventCounter(characterId) - Math.max(0, count))));
+}
+
 export function getLastSummarizedTimestamp(characterId: string): string | null {
     if (typeof window === "undefined") return null;
     return kvGet(LAST_SUMMARY_TS_PREFIX + characterId) || null;
@@ -249,6 +256,12 @@ export function incrementCoreMemoryCounter(characterId: string): number {
 export function resetCoreMemoryCounter(characterId: string): void {
     if (typeof window === "undefined") return;
     kvSet(CORE_COUNTER_PREFIX + characterId, "0");
+}
+
+/** Consume only the counter snapshot processed by a successful summary. */
+export function consumeCoreMemoryCounter(characterId: string, count: number): void {
+    if (typeof window === "undefined") return;
+    kvSet(CORE_COUNTER_PREFIX + characterId, String(Math.max(0, getCoreMemoryCounter(characterId) - Math.max(0, count))));
 }
 
 export function getLastCoreSummarizedTimestamp(characterId: string): string | null {

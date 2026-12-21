@@ -6,14 +6,15 @@ import type { MemoryEntry } from "./memory-types";
 import { DEFAULT_SUMMARIZATION_PROMPT } from "./memory-types";
 import {
     loadMemoryConfig,
-    loadMemoryEntries,
+    loadMemoryEntriesByType,
     saveMemoryEntry,
     deleteMemoryEntries,
     getEventCounter,
-    resetEventCounter,
+    consumeEventCounter,
     getLastSummarizedTimestamp,
     setLastSummarizedTimestamp,
     incrementCoreMemoryCounter,
+    getLastCoreSummarizedTimestamp,
 } from "./memory-storage";
 import { resolveAuxiliaryApiConfig } from "./settings-storage";
 import { loadNativeTimeline, formatTimelineForSummarization, filterTimelineByAllowedSources } from "./short-term-assembler";
@@ -39,13 +40,7 @@ export async function maybeRunSummarization(
     const counter = getEventCounter(characterId);
     if (counter < config.summarizationEventInterval) return;
 
-    if (summarizingSet.has(characterId)) return;
-    summarizingSet.add(characterId);
-    try {
-        await runSummarizationPipeline(characterId, characterName);
-    } finally {
-        summarizingSet.delete(characterId);
-    }
+    await runSummarizationPipeline(characterId, characterName);
 }
 
 /**
@@ -54,16 +49,30 @@ export async function maybeRunSummarization(
  * Does NOT delete short-term events — they are only trimmed by token budget elsewhere.
  * API config is resolved from auxiliary binding (global, not per-character).
  */
+type SummaryOptions = {
+    force?: boolean;
+    /** 手动指定总结起点（覆盖进度水位线）；force 为真时忽略 */
+    sinceTimestamp?: string;
+};
+
 export async function runSummarizationPipeline(
     characterId: string,
     characterName: string,
-    options?: {
-        force?: boolean;
-        /** 手动指定总结起点（覆盖进度水位线）；force 为真时忽略 */
-        sinceTimestamp?: string;
-    }
+    options?: SummaryOptions,
 ): Promise<{ success: boolean; error?: string }> {
+    // Manual and automatic callers share this per-role lock in the current app instance.
+    if (summarizingSet.has(characterId)) return { success: false, error: "该角色正在总结长期记忆，请稍后再试" };
+    summarizingSet.add(characterId);
+    try {
+        return await summarize(characterId, characterName, options);
+    } finally {
+        summarizingSet.delete(characterId);
+    }
+}
+
+async function summarize(characterId: string, characterName: string, options?: SummaryOptions): Promise<{ success: boolean; error?: string }> {
     const config = loadMemoryConfig();
+    const pendingCount = getEventCounter(characterId);
 
     // Resolve API from auxiliary binding
     const apiConfig = resolveAuxiliaryApiConfig("memorySummaryApiConfigId");
@@ -84,7 +93,7 @@ export async function runSummarizationPipeline(
     );
 
     if (allEntries.length < 4) {
-        if (!options?.force) resetEventCounter(characterId);
+        if (!options?.force) consumeEventCounter(characterId, pendingCount);
         return { success: false, error: allEntries.length === 0 ? "没有可总结的事件" : "事件不足 4 条" };
     }
 
@@ -109,7 +118,7 @@ export async function runSummarizationPipeline(
         { temperature: 0.3, label: `记忆总结·${characterName}` },
     );
 
-    if (!result.content) {
+    if (!result.content?.trim()) {
         return { success: false, error: result.error || "LLM 返回了空内容" };
     }
 
@@ -118,16 +127,18 @@ export async function runSummarizationPipeline(
         return { success: false, error: "记忆总结结果疑似被截断，已取消入库，请稍后重试或提高模型输出上限" };
     }
 
-    const summary = result.content;
+    const summary = result.content.trim();
 
     // Generate embedding for the summary (only if vector recall is enabled)
     let embedding: number[] | undefined;
-    const embeddingApiConfig = config.vectorRecallEnabled ? resolveAuxiliaryApiConfig("embeddingApiConfigId") : null;
-    if (embeddingApiConfig && resolveEmbeddingModel(embeddingApiConfig)) {
+    if (config.vectorRecallEnabled) {
         try {
-            const emb = await generateEmbedding(summary, embeddingApiConfig);
-            if (emb) embedding = emb;
-        } catch { /* ignore */ }
+            const embeddingApiConfig = resolveAuxiliaryApiConfig("embeddingApiConfigId");
+            if (embeddingApiConfig && resolveEmbeddingModel(embeddingApiConfig)) {
+                const emb = await generateEmbedding(summary, embeddingApiConfig);
+                if (emb) embedding = emb;
+            }
+        } catch { /* A missing embedding must not prevent saving the summary. */ }
     }
 
     // Determine sourceApp: use the most common source among summarized entries
@@ -142,7 +153,7 @@ export async function runSummarizationPipeline(
     }
     const sourceSessionIds = Array.from(new Set(
         allEntries
-            .map(entry => entry.sessionId)
+            .flatMap(entry => [entry.sessionId, entry.groupSessionId])
             .filter((sessionId): sessionId is string => Boolean(sessionId)),
     ));
 
@@ -159,7 +170,15 @@ export async function runSummarizationPipeline(
         createdAt: now,
         updatedAt: now,
         metadata: {
+            origin: "auto_summary",
             summarizedEvents: allEntries.length,
+            sourceEventRefs: allEntries.map(entry => ({
+                id: entry.id,
+                sourceApp: entry.sourceApp,
+                sessionId: entry.sessionId,
+                groupSessionId: entry.groupSessionId,
+                timestamp: entry.timestamp,
+            })),
             timeSpan: `${earliest} ~ ${latest}`,
             sourceSessionIds,
         },
@@ -167,18 +186,40 @@ export async function runSummarizationPipeline(
     await saveMemoryEntry(longTermEntry);
 
     // Update last summarized timestamp + reset counter
-    setLastSummarizedTimestamp(characterId, latest);
-    resetEventCounter(characterId);
-
-    // Enforce long-term limit
-    const allLongTerm = await loadMemoryEntries(characterId);
-    if (allLongTerm.length > config.maxLongTermEntries) {
-        const excess = allLongTerm.slice(0, allLongTerm.length - config.maxLongTermEntries);
-        await deleteMemoryEntries(excess.map(e => e.id));
-    }
+    const previous = getLastSummarizedTimestamp(characterId);
+    if (!previous || latest > previous) setLastSummarizedTimestamp(characterId, latest);
+    consumeEventCounter(characterId, pendingCount);
 
     incrementCoreMemoryCounter(characterId);
-    await maybeRunCoreMemoryPipeline(characterId, characterName);
+    try {
+        await maybeRunCoreMemoryPipeline(characterId, characterName);
+    } catch {
+        // The long-term memory was already committed. Keep the pending core counter for retry.
+        console.warn("[MemorySummarizer] Core summary failed after long-term save");
+    }
+
+    // Soft cap: only prune automatic long-term summaries that have already passed
+    // the core-summary checkpoint. Never prune core, manual, edited, or other app memories.
+    try {
+        const allLongTerm = await loadMemoryEntriesByType(characterId, "long_term");
+        const coreCheckpoint = getLastCoreSummarizedTimestamp(characterId);
+        const excess = Math.max(0, allLongTerm.length - config.maxLongTermEntries);
+        if (excess > 0 && coreCheckpoint) {
+            const eligible = allLongTerm.filter(entry =>
+                entry.id !== longTermEntry.id
+                && entry.createdAt <= coreCheckpoint
+                && (entry.metadata?.origin === "auto_summary"
+                    || (!entry.metadata?.origin && typeof entry.metadata?.summarizedEvents === "number"))
+                && !entry.id.includes("_manual_")
+                && !entry.metadata?.editedByUser
+                && !entry.metadata?.locked
+                && !entry.metadata?.pinned
+            );
+            await deleteMemoryEntries(eligible.slice(0, excess).map(entry => entry.id));
+        }
+    } catch {
+        console.warn("[MemorySummarizer] Long-term retention cleanup failed");
+    }
 
     console.log(`[MemorySummarizer] Summarized ${allEntries.length} entries → 1 long-term memory`);
     return { success: true };

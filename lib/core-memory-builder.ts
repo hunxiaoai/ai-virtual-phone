@@ -5,7 +5,7 @@ import {
     loadMemoryEntriesByType,
     saveMemoryEntry,
     getCoreMemoryCounter,
-    resetCoreMemoryCounter,
+    consumeCoreMemoryCounter,
     getLastCoreSummarizedTimestamp,
     setLastCoreSummarizedTimestamp,
 } from "./memory-storage";
@@ -39,7 +39,18 @@ export async function runCoreMemoryPipeline(
     characterName: string,
     options?: { force?: boolean },
 ): Promise<{ success: boolean; error?: string; rebuiltCount?: number }> {
+    if (coreBuildingSet.has(characterId)) return { success: false, error: "该角色正在总结核心记忆，请稍后再试" };
+    coreBuildingSet.add(characterId);
+    try {
+        return await buildCore(characterId, characterName, options);
+    } finally {
+        coreBuildingSet.delete(characterId);
+    }
+}
+
+async function buildCore(characterId: string, characterName: string, options?: { force?: boolean }): Promise<{ success: boolean; error?: string; rebuiltCount?: number }> {
     const config = loadMemoryConfig();
+    const pendingCount = getCoreMemoryCounter(characterId);
     const allLongTermEntries = await loadMemoryEntriesByType(characterId, "long_term");
 
     if (allLongTermEntries.length === 0) {
@@ -66,7 +77,7 @@ export async function runCoreMemoryPipeline(
         .sort((a, b) => a.timestamp.localeCompare(b.timestamp));
 
     if (entries.length === 0) {
-        if (!options?.force) resetCoreMemoryCounter(characterId);
+        if (!options?.force) consumeCoreMemoryCounter(characterId, pendingCount);
         return { success: false, error: "没有新的长期记忆需要总结" };
     }
 
@@ -125,16 +136,19 @@ export async function runCoreMemoryPipeline(
         createdAt: now,
         updatedAt: now,
         metadata: {
+            origin: "auto_summary",
             summarizedLongTermEntries: entries.length,
+            sourceLongTermMemoryIds: entries.map(entry => entry.id),
             timeSpan: `${earliest} ~ ${latest}`,
             sourceSessionIds,
         },
     };
     await saveMemoryEntry(coreEntry);
 
-    setLastCoreSummarizedTimestamp(characterId, latest);
+    const previous = getLastCoreSummarizedTimestamp(characterId);
+    if (!previous || latest > previous) setLastCoreSummarizedTimestamp(characterId, latest);
     if (!options?.force) {
-        resetCoreMemoryCounter(characterId);
+        consumeCoreMemoryCounter(characterId, pendingCount);
     }
 
     return { success: true, rebuiltCount: 1 };
@@ -151,13 +165,8 @@ export async function maybeRunCoreMemoryPipeline(
     if (counter < config.coreSummarizationInterval) return;
 
     if (coreBuildingSet.has(characterId)) return;
-    coreBuildingSet.add(characterId);
-    try {
-        const result = await runCoreMemoryPipeline(characterId, characterName);
-        if (!result.success) {
-            console.warn("[CoreMemory] Auto summary failed:", result.error);
-        }
-    } finally {
-        coreBuildingSet.delete(characterId);
+    const result = await runCoreMemoryPipeline(characterId, characterName);
+    if (!result.success) {
+        console.warn("[CoreMemory] Auto summary failed:", result.error);
     }
 }
