@@ -5,12 +5,14 @@ import type { MemoryEntry, MemoryConfig } from "./memory-types";
 import { DEFAULT_MEMORY_CONFIG } from "./memory-types";
 import { kvGet, kvSet, registerKvMigration, registerDynamicPrefix } from "./kv-db";
 import { openIndexedDbAtLeast } from "./idb-open";
+import { progressId, type SummaryProgress, type SummaryKind } from "./summary-progress";
 
-// ── Long-term memory DB (unchanged from v1) ──
+// ── Long-term memory DB and atomic summary progress ──
 
 const DB_NAME = "ai_phone_memory_db_v1";
-const DB_VERSION = 3;
+const DB_VERSION = 4;
 const STORE_NAME = "memories";
+const PROGRESS_STORE = "summary_progress";
 
 const CONFIG_KEY = "ai_phone_memory_config_v1";
 
@@ -34,7 +36,7 @@ async function openDb(): Promise<IDBDatabase | null> {
     if (!hasBrowserApi()) return null;
     // Open at >= DB_VERSION: a backup restore may have bumped the stored version
     // higher, and opening at a fixed lower version would throw a VersionError.
-    return openIndexedDbAtLeast(DB_NAME, DB_VERSION, (db, _oldVersion, tx) => {
+    const upgrade = (db: IDBDatabase, _oldVersion: number, tx: IDBTransaction | null) => {
         let store: IDBObjectStore;
         if (!db.objectStoreNames.contains(STORE_NAME)) {
             store = db.createObjectStore(STORE_NAME, { keyPath: "id" });
@@ -42,7 +44,24 @@ async function openDb(): Promise<IDBDatabase | null> {
             store = tx!.objectStore(STORE_NAME);
         }
         ensureMemoryIndexes(store);
-    }).catch(() => null);
+        if (!db.objectStoreNames.contains(PROGRESS_STORE)) {
+            db.createObjectStore(PROGRESS_STORE, { keyPath: "id" });
+        }
+    };
+    try {
+        let db = await openIndexedDbAtLeast(DB_NAME, DB_VERSION, upgrade);
+        // A restore of an older backup can already have a version >= 4 but no receipts store.
+        if (!db.objectStoreNames.contains(PROGRESS_STORE)) {
+            const version = db.version + 1;
+            db.close();
+            db = await openIndexedDbAtLeast(DB_NAME, version, upgrade);
+        }
+        if (!db.objectStoreNames.contains(PROGRESS_STORE)) {
+            db.close();
+            return null;
+        }
+        return db;
+    } catch { return null; }
 }
 
 function runRequest<T>(req: IDBRequest<T>): Promise<T> {
@@ -64,6 +83,54 @@ export async function saveMemoryEntry(entry: MemoryEntry): Promise<void> {
             tx.oncomplete = () => res();
             tx.onerror = () => rej(tx.error);
             tx.onabort = () => rej(tx.error ?? new Error("记忆保存事务已取消"));
+        });
+    } finally {
+        db.close();
+    }
+}
+
+/** Read receipts independently of summary retention and user edits. */
+export async function loadSummaryProgress(characterId: string, kind: SummaryKind): Promise<SummaryProgress | null> {
+    const db = await openDb();
+    if (!db) throw new Error("记忆数据库不可用，无法读取总结进度");
+    try {
+        const tx = db.transaction(PROGRESS_STORE, "readonly");
+        return (await runRequest(tx.objectStore(PROGRESS_STORE).get(progressId(characterId, kind)))) ?? null;
+    } finally {
+        db.close();
+    }
+}
+
+/** Atomically commit the summary and its exact receipts. A stale tab cannot overwrite progress. */
+export async function saveSummaryWithProgress(entry: MemoryEntry, progress: SummaryProgress): Promise<void> {
+    if (entry.characterId !== progress.characterId || entry.type !== progress.kind
+        || progress.id !== progressId(entry.characterId, progress.kind)) throw new Error("记忆总结进度与角色不匹配");
+    const db = await openDb();
+    if (!db) throw new Error("记忆数据库不可用，未保存记忆");
+    try {
+        const tx = db.transaction([STORE_NAME, PROGRESS_STORE], "readwrite");
+        const store = tx.objectStore(PROGRESS_STORE);
+        await new Promise<void>((resolve, reject) => {
+            let stale = false;
+            let writeError: unknown;
+            tx.oncomplete = () => resolve();
+            tx.onabort = () => reject(stale ? new Error("总结进度已更新，请重新总结") : (writeError ?? tx.error ?? new Error("记忆保存事务已取消")));
+            const request = store.get(progress.id);
+            request.onsuccess = () => {
+                const previous = request.result as SummaryProgress | undefined;
+                if ((previous?.revision ?? 0) !== progress.revision - 1) {
+                    stale = true;
+                    tx.abort();
+                    return;
+                }
+                try {
+                    tx.objectStore(STORE_NAME).put(entry);
+                    store.put(progress);
+                } catch (error) {
+                    writeError = error;
+                    tx.abort();
+                }
+            };
         });
     } finally {
         db.close();

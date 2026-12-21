@@ -18,8 +18,6 @@ import {
     deleteCharacterMemoriesByType,
     getAllCharacterIdsWithMemories,
     getMemoryCountByType,
-    getLastSummarizedTimestamp,
-    getLastCoreSummarizedTimestamp,
 } from "@/lib/memory-storage";
 import { hydrateChatStorage } from "@/lib/chat-storage";
 import { loadNativeTimeline, type NativeTimelineEntry } from "@/lib/short-term-assembler";
@@ -346,22 +344,10 @@ export function MemoryBankPage({ view, selectedCharId, onSelectChar, onNotice }:
             const sinceTimestamp = typeof range === "number"
                 ? new Date(Date.now() - range * 86400000).toISOString()
                 : undefined;
-            const afterTimestamp = range === "all"
-                ? undefined
-                : sinceTimestamp ?? getLastSummarizedTimestamp(selectedCharId) ?? undefined;
-            const timelineCount = loadNativeTimeline(
-                selectedCharId,
-                afterTimestamp ? { afterTimestamp } : undefined,
-            ).length;
-            if (timelineCount < 4) {
-                showNotice("所选范围内事件不足 4 条");
-                return;
-            }
-
             const result = await runSummarizationPipeline(
                 selectedCharId,
                 selectedChar?.name ?? "",
-                range === "all" ? { force: true } : sinceTimestamp ? { sinceTimestamp } : undefined,
+                range === "all" ? { force: true, manual: true } : { sinceTimestamp, manual: true },
             );
             if (result.success) {
                 showNotice("总结完成");
@@ -382,16 +368,6 @@ export function MemoryBankPage({ view, selectedCharId, onSelectChar, onNotice }:
         if (!selectedCharId || rebuildingCore) return;
         setRebuildingCore(true);
         try {
-            const lastCoreSummarizedAt = getLastCoreSummarizedTimestamp(selectedCharId);
-            const longTermEntries = await loadMemoryEntriesByType(selectedCharId, "long_term");
-            const pendingLongTermCount = longTermEntries.filter(entry =>
-                !lastCoreSummarizedAt || entry.createdAt > lastCoreSummarizedAt
-            ).length;
-            if (pendingLongTermCount === 0) {
-                showNotice(lastCoreSummarizedAt ? "没有新的长期记忆需要总结" : "没有可用于总结核心记忆的长期记忆");
-                return;
-            }
-
             const result = await runCoreMemoryPipeline(selectedCharId, selectedChar?.name ?? "");
             if (result.success) {
                 showNotice(result.rebuiltCount ? `核心记忆已重建（${result.rebuiltCount}条）` : "核心记忆已重建");

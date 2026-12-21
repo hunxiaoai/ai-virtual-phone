@@ -62,6 +62,8 @@ export type NativeTimelineEntry = {
     timestamp: string; // ISO date
     content: string;   // formatted content for display / summarization
     momentsMeta?: NativeMomentMeta;
+    /** Individual visible activities within an aggregated moments post, for summary receipts. */
+    summaryActivityKeys?: string[];
     customAppId?: string;
     customAppName?: string;
     customAppLabel?: string;
@@ -506,6 +508,11 @@ export function loadNativeTimeline(
             postAuthorType,
             timestamp: eventTimestamp,
             content: lines.join("\n"),
+            summaryActivityKeys: [
+                JSON.stringify(["post", post.createdAt]),
+                ...filteredComments.map(c => JSON.stringify(["comment", c.id, c.createdAt])),
+                ...filteredLikes.map(like => JSON.stringify(["like", like.authorType, like.authorId, like.createdAt])),
+            ],
             momentsMeta: {
                 author: authorName,
                 content: post.content,

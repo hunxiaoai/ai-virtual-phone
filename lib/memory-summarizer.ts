@@ -7,20 +7,21 @@ import { DEFAULT_SUMMARIZATION_PROMPT } from "./memory-types";
 import {
     loadMemoryConfig,
     loadMemoryEntriesByType,
-    saveMemoryEntry,
+    loadSummaryProgress,
+    saveSummaryWithProgress,
     deleteMemoryEntries,
     getEventCounter,
     consumeEventCounter,
     getLastSummarizedTimestamp,
     setLastSummarizedTimestamp,
     incrementCoreMemoryCounter,
-    getLastCoreSummarizedTimestamp,
 } from "./memory-storage";
 import { resolveAuxiliaryApiConfig } from "./settings-storage";
 import { loadNativeTimeline, formatTimelineForSummarization, filterTimelineByAllowedSources } from "./short-term-assembler";
 import { generateEmbedding, resolveEmbeddingModel } from "./memory-embedding";
 import { simpleLLMCall } from "./api-helpers";
 import { maybeRunCoreMemoryPipeline } from "./core-memory-builder";
+import { createSummaryProgress, inclusiveLegacyStart, eventReceiptKeys, selectSummaryInputs, advanceSummaryProgress } from "./summary-progress";
 
 /** Per-character lock to prevent concurrent summarization. */
 const summarizingSet = new Set<string>();
@@ -51,6 +52,8 @@ export async function maybeRunSummarization(
  */
 type SummaryOptions = {
     force?: boolean;
+    /** Manual requests may summarize even a single new event. */
+    manual?: boolean;
     /** 手动指定总结起点（覆盖进度水位线）；force 为真时忽略 */
     sinceTimestamp?: string;
 };
@@ -80,20 +83,23 @@ async function summarize(characterId: string, characterName: string, options?: S
         return { success: false, error: "未配置记忆总结 API（请在绑定配置 → 辅助API绑定中设置）" };
     }
 
-    // Read native app data (chat messages, moments) directly — no separate event log
-    const afterTimestamp = options?.force
-        ? undefined
-        : options?.sinceTimestamp ?? (getLastSummarizedTimestamp(characterId) ?? undefined);
-    // 记忆来源开关同样作用于长期总结：被关掉的来源不进总结素材。
-    // 进度水位线取「过滤后」最后一条的时间，因此关掉的来源不会把水位线推过头，
-    // 但已被水位线越过的内容重新打开后也不会回补——这一点在设置里已注明。
-    const allEntries = filterTimelineByAllowedSources(
+    const storedProgress = await loadSummaryProgress(characterId, "long_term");
+    const progress = storedProgress ?? createSummaryProgress(characterId, "long_term", getLastSummarizedTimestamp(characterId));
+    const replay = Boolean(options?.force || options?.sinceTimestamp);
+    const afterTimestamp = options?.force ? undefined : options?.sinceTimestamp ?? inclusiveLegacyStart(progress.legacyBoundary);
+    // Reopening a previously disabled source can recover its previously unprocessed events
+    // within the migration boundary. Never mark disabled events as processed.
+    const eligible = filterTimelineByAllowedSources(
         loadNativeTimeline(characterId, afterTimestamp ? { afterTimestamp } : undefined),
         config.shortTermAllowedSources,
     );
+    const allEntries = selectSummaryInputs(eligible, progress, eventReceiptKeys, replay);
 
-    if (allEntries.length < 4) {
-        if (!options?.force) consumeEventCounter(characterId, pendingCount);
+    const minimum = options?.manual || replay ? 1 : 4;
+    if (allEntries.length < minimum) {
+        // A failed / incomplete batch is not marked as processed. When automatic
+        // triggering sees fewer than four inputs, keep them available for the next run.
+        if (allEntries.length === 0 && !replay) consumeEventCounter(characterId, pendingCount);
         return { success: false, error: allEntries.length === 0 ? "没有可总结的事件" : "事件不足 4 条" };
     }
 
@@ -183,12 +189,13 @@ async function summarize(characterId: string, characterName: string, options?: S
             sourceSessionIds,
         },
     };
-    await saveMemoryEntry(longTermEntry);
+    await saveSummaryWithProgress(longTermEntry, advanceSummaryProgress(progress, allEntries, eventReceiptKeys));
 
     // Update last summarized timestamp + reset counter
     const previous = getLastSummarizedTimestamp(characterId);
     if (!previous || latest > previous) setLastSummarizedTimestamp(characterId, latest);
-    consumeEventCounter(characterId, pendingCount);
+    // A user-selected replay can omit pending events outside its range.
+    if (!options?.sinceTimestamp || options?.force) consumeEventCounter(characterId, pendingCount);
 
     incrementCoreMemoryCounter(characterId);
     try {
@@ -198,16 +205,20 @@ async function summarize(characterId: string, characterName: string, options?: S
         console.warn("[MemorySummarizer] Core summary failed after long-term save");
     }
 
-    // Soft cap: only prune automatic long-term summaries that have already passed
-    // the core-summary checkpoint. Never prune core, manual, edited, or other app memories.
+    // Soft cap: only prune automatic long-term summaries explicitly referenced
+    // by a retained core summary. Never prune core, manual, edited, or other app memories.
     try {
         const allLongTerm = await loadMemoryEntriesByType(characterId, "long_term");
-        const coreCheckpoint = getLastCoreSummarizedTimestamp(characterId);
+        const coreEntries = await loadMemoryEntriesByType(characterId, "core");
+        const coreReferences = new Set(coreEntries.flatMap(entry =>
+            Array.isArray(entry.metadata?.sourceLongTermMemoryIds)
+                ? entry.metadata.sourceLongTermMemoryIds.map(String) : [],
+        ));
         const excess = Math.max(0, allLongTerm.length - config.maxLongTermEntries);
-        if (excess > 0 && coreCheckpoint) {
+        if (excess > 0 && coreReferences.size > 0) {
             const eligible = allLongTerm.filter(entry =>
                 entry.id !== longTermEntry.id
-                && entry.createdAt <= coreCheckpoint
+                && coreReferences.has(entry.id)
                 && (entry.metadata?.origin === "auto_summary"
                     || (!entry.metadata?.origin && typeof entry.metadata?.summarizedEvents === "number"))
                 && !entry.id.includes("_manual_")

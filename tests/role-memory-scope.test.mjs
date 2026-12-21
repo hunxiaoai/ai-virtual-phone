@@ -44,9 +44,9 @@ const mock = {
     'prompt-sanitizer': 'export const stripStateAndInnerForPrompt=s=>s;',
     'user-macro': 'export const renderUserNameMacro=s=>s;',
     'group-admin': 'export const buildGroupAdminBracketText=()=>"";',
-    'moments-storage': 'export const loadMomentPosts=()=>[], loadMomentComments=()=>[];',
+    'moments-storage': 'export const loadMomentPosts=()=>f.posts??[], loadMomentComments=id=>f.comments?.[id]??[];',
     'moments-comment-threading': 'export const buildTwoLevelMomentThreads=()=>[];',
-    'character-world-storage': 'export const canCharacterSeeMomentPost=()=>true, getVisibleMomentCommentsForCharacter=()=>[], getVisibleMomentLikesForCharacter=()=>[];',
+    'character-world-storage': 'export const canCharacterSeeMomentPost=()=>true, getVisibleMomentCommentsForCharacter=(post,id,comments)=>comments.filter(c=>!c.visibleTo||c.visibleTo.includes(id)), getVisibleMomentLikesForCharacter=(post,id,likes)=>likes.filter(l=>!l.visibleTo||l.visibleTo.includes(id));',
     'chat-share': 'export const formatXiaohongshuShareForPrompt=()=>"";',
     'shopping-payment-request': 'export const formatShoppingPaymentRequestHistory=()=>"";',
     'chat-offline-storage': `export const loadChatOfflineProjectionEntries=(id,options)=>f.offline.filter(e=>e.sessionId!==options?.excludeSessionId && f.sessions.some(s=>s.id===e.sessionId && (s.contactId===id||s.participantIds?.includes(id))));`,
@@ -185,4 +185,24 @@ test('live conversation still drives recall when historical group source is disa
     } finally {
         globalThis.__roleMemoryFixture.config.shortTermAllowedSources = old;
     }
+});
+
+test('actual timeline generates distinct stable receipts for visible simultaneous moments activity',()=>{
+    const f=globalThis.__roleMemoryFixture;
+    f.posts=[{id:'mom1',authorType:'user',authorId:'user',content:'test post',createdAt:at(1),likes:[{authorType:'character',authorId:'a',createdAt:at(2),visibleTo:['a']}]}];
+    f.comments={mom1:[{id:'comment-visible',authorType:'character',authorId:'a',createdAt:at(2),content:'visible',visibleTo:['a']},{id:'comment-secret',authorType:'character',authorId:'b',createdAt:at(2),content:'secret',visibleTo:['b']}]};
+    try{
+        const a=loadNativeTimeline('a').find(e=>e.id==='mom1');
+        const b=loadNativeTimeline('b').find(e=>e.id==='mom1');
+        assert.equal(a.timestamp,b.timestamp);
+        assert.equal(a.summaryActivityKeys.length,3);
+        assert.equal(b.summaryActivityKeys.length,2);
+        assert.ok(a.summaryActivityKeys.some(key=>key.includes('comment-visible')));
+        assert.ok(!a.summaryActivityKeys.some(key=>key.includes('comment-secret')));
+        assert.notDeepEqual(a.summaryActivityKeys,b.summaryActivityKeys);
+        f.comments.mom1.push({id:'same-time-new',authorType:'character',authorId:'a',content:'second',createdAt:at(2)});
+        const next=loadNativeTimeline('a').find(e=>e.id==='mom1');
+        assert.equal(next.timestamp,a.timestamp);
+        assert.equal(next.summaryActivityKeys.length,4);
+    }finally{delete f.posts;delete f.comments;}
 });

@@ -3,7 +3,8 @@ import { DEFAULT_CORE_MEMORY_PROMPT } from "./memory-types";
 import {
     loadMemoryConfig,
     loadMemoryEntriesByType,
-    saveMemoryEntry,
+    loadSummaryProgress,
+    saveSummaryWithProgress,
     getCoreMemoryCounter,
     consumeCoreMemoryCounter,
     getLastCoreSummarizedTimestamp,
@@ -11,6 +12,7 @@ import {
 } from "./memory-storage";
 import { resolveAuxiliaryApiConfig } from "./settings-storage";
 import { simpleLLMCall } from "./api-helpers";
+import { createSummaryProgress, coreReceiptKeys, selectSummaryInputs, advanceSummaryProgress } from "./summary-progress";
 
 const coreBuildingSet = new Set<string>();
 
@@ -62,9 +64,12 @@ async function buildCore(characterId: string, characterName: string, options?: {
         return { success: false, error: "未配置记忆总结 API（请在绑定配置 → 辅助API绑定中设置）" };
     }
 
-    const afterTimestamp = options?.force ? undefined : (getLastCoreSummarizedTimestamp(characterId) ?? undefined);
-    const entries = allLongTermEntries
-        .filter(entry => !afterTimestamp || entry.createdAt > afterTimestamp)
+    const progress = await loadSummaryProgress(characterId, "core")
+        ?? createSummaryProgress(characterId, "core", getLastCoreSummarizedTimestamp(characterId));
+    const candidates = allLongTermEntries.filter(entry =>
+        options?.force || !progress.legacyBoundary || entry.createdAt >= progress.legacyBoundary,
+    );
+    const entries = selectSummaryInputs(candidates, progress, coreReceiptKeys, Boolean(options?.force))
         .map(entry => ({
             id: entry.id,
             timestamp: entry.createdAt,
@@ -143,7 +148,7 @@ async function buildCore(characterId: string, characterName: string, options?: {
             sourceSessionIds,
         },
     };
-    await saveMemoryEntry(coreEntry);
+    await saveSummaryWithProgress(coreEntry, advanceSummaryProgress(progress, entries, coreReceiptKeys));
 
     const previous = getLastCoreSummarizedTimestamp(characterId);
     if (!previous || latest > previous) setLastCoreSummarizedTimestamp(characterId, latest);
