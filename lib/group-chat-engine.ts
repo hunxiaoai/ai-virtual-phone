@@ -77,7 +77,7 @@ import { formatToolsForPrompt, formatGroupToolsForPrompt, formatToolSchema } fro
 import { parseToolCalls, parseToolFetches, executeToolCalls, formatToolResults, type ToolCall } from "./tool-executor";
 import { stripStateAndInnerForPrompt } from "./prompt-sanitizer";
 import { buildGroupRosterMacro } from "./group-admin";
-import { parseOfflineResponse, extractThinkingTag, type ParsedOfflineResponse } from "./chat-offline-storage";
+import { parseOfflineResponse, extractThinkingTag, appendOfflineSummaryInstruction, buildOfflineSummaryInstruction, stripOfflinePrivateFields, attachRecoveredOfflineSummary, type ParsedOfflineResponse } from "./chat-offline-storage";
 import { buildProviderRequest, nativeToolProtocolForConfig, toLlmRequestMessages, type LlmRequestMessage, type LlmToolCall } from "./llm-provider-adapter";
 import type { DebugPromptSnapshot } from "./debug-store";
 import { throwIfAborted } from "./abort-utils";
@@ -507,6 +507,9 @@ async function buildGroupChatPromptMessages(
     }
     appendEmptyGenerateGuardMessage(llmMessages, config, history);
 
+    if (isOfflineMode) {
+        appendOfflineSummaryInstruction(llmMessages, preset?.story_summary_tag?.trim() || "summary", session);
+    }
     return { llmMessages, config, preset, regexes, nameToId, memberNames, enabledTools, userName, appTags: activeAppTags };
 }
 
@@ -1175,7 +1178,7 @@ export async function generateGroupOfflineChatCompletion(
     }
     // 剔除预设配置的文本片段（<思考结束> 等残留标签），不进入记录/提示词
     rawOutput = stripPresetTexts(rawOutput, preset);
-    let parsed = parseOfflineResponse(rawOutput, summaryTag);
+    let parsed = parseOfflineResponse(rawOutput, summaryTag, thinkingTag);
     // 思维链：预设开启「线下标签解析」时从正文提取 <thinking> 标签；关闭时走模型原生 reasoning（官方默认行为）
     if (offlineTagEnabled) {
         const tagThinking = extractThinkingTag(rawOutput, thinkingTag);
@@ -1189,31 +1192,27 @@ export async function generateGroupOfflineChatCompletion(
         parsed = { ...parsed, content: cleanedContent };
     }
 
-    // 摘要缺失时自动补提：只带最后一轮上下文（系统提示 + 最后一条用户消息 + 本次输出），
-    // 要求模型补一段摘要，避免「静默结束」导致该轮线下记录没有摘要、进不了短期记忆事件流。
-    // 不重发完整 llmMessages：长对话下 token/延迟成本高，且摘要本来就只针对本轮关键事件。
-    // 会话里关了「摘要自动补提」就不再多发这一次请求：漏了就漏了，只调一次 API
-    const MAX_SUMMARY_RETRY = session.offlineSummaryRetry === false ? 0 : 2;
-    const lastUserMessage = [...llmMessages].reverse().find(m => m.role === "user");
-    for (let attempt = 0; attempt < MAX_SUMMARY_RETRY; attempt += 1) {
-        if (parsed.summary.trim()) break;
-        if (!parsed.content.trim() && !rawOutput.trim()) break; // 连正文都没有，补提没有意义
+    // 只补提一次，不重发完整预设或思维链；补提失败保留主回复。
+    const retryBody = stripOfflinePrivateFields(parsed.content, thinkingTag);
+    if (!parsed.summary.trim() && session.offlineSummaryRetry !== false && retryBody) {
+        const lastTurn = history[history.length - 1];
+        const lastUser = lastTurn?.role === "user" ? lastTurn.content.trim() : "";
         const retryMessages: LLMMessage[] = [
-            ...(llmMessages[0]?.role === "system" ? [llmMessages[0]] : []),
-            ...(lastUserMessage ? [lastUserMessage] : []),
-            { role: "assistant", content: rawOutput },
-            {
-                role: "user",
-                content: `刚才的回复里没有输出 <${summaryTag}> 摘要。请只针对上面这段对话的关键事件补一段第三人称摘要，严格按以下格式输出，不要输出任何其他内容：\n<${summaryTag}>一句话摘要</${summaryTag}>`,
-            },
+            { role: "system", content: buildOfflineSummaryInstruction(summaryTag, session, true) },
+            { role: "user", content: (lastUser ? "本轮用户输入：\n" + lastUser + "\n\n" : "") + "本轮正文：\n" + retryBody },
         ];
-        throwIfAborted(options?.signal);
-        // 补提请求不带 onReasoning：避免用补提请求的思维链覆盖主请求已累积的完整思维链
-        const retryRaw = stripPresetTexts(await sendLLMRequest(config, preset, retryMessages, regexes, meta, { ...requestOptions, onReasoning: undefined }), preset);
-        const retried = parseOfflineResponse(retryRaw, summaryTag);
-        if (retried.summary.trim()) {
-            parsed = { ...parsed, summary: retried.summary.trim() };
-            break;
+        try {
+            throwIfAborted(options?.signal);
+            const retryRaw = stripPresetTexts(await sendLLMRequest(config, preset, retryMessages, regexes, meta, { ...requestOptions, onReasoning: undefined }), preset);
+            const retried = parseOfflineResponse(retryRaw, summaryTag, thinkingTag);
+            if (retried.summary.trim()) {
+                const summary = retried.summary.trim();
+                // 让展示、原始 XML 和后续同会话历史使用同一个补提结果。
+                parsed = attachRecoveredOfflineSummary(parsed, summary);
+            }
+        } catch (error) {
+            throwIfAborted(options?.signal);
+            console.warn("[Offline] Summary recovery failed; retaining story.", error);
         }
     }
 

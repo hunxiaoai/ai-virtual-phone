@@ -32,7 +32,7 @@ import {
     pruneExpiredGroupMutes,
     type GroupAdminAction,
 } from "@/lib/group-admin";
-import { clearChatOfflineTurns } from "@/lib/chat-offline-storage";
+import { clearChatOfflineTurns, normalizeOfflineSummaryMode, type OfflineSummaryMode } from "@/lib/chat-offline-storage";
 import { removeChatSessionCompletely } from "@/lib/chat-session-remove";
 import { triggerDeleteFriendReaction } from "@/lib/friend-request-engine";
 import { loadCharacters } from "@/lib/character-storage";
@@ -391,6 +391,9 @@ export function ChatSettingsPanel({
     const [visionImagePromptLimit, setVisionImagePromptLimit] = useState(() => normalizeVisionImagePromptLimit(session.visionImagePromptLimit));
     const [bilingualTranslationEnabled, setBilingualTranslationEnabled] = useState(session.bilingualTranslationEnabled !== false);
     const [offlineSummaryRetry, setOfflineSummaryRetry] = useState(session.offlineSummaryRetry !== false);
+    const [offlineSummaryMode, setOfflineSummaryMode] = useState(() => normalizeOfflineSummaryMode(session.offlineSummaryMode));
+    const [offlineSummaryDraft, setOfflineSummaryDraft] = useState(session.offlineSummaryInstruction || "");
+    const [savedOfflineSummaryInstruction, setSavedOfflineSummaryInstruction] = useState(session.offlineSummaryInstruction || "");
     const [collapseBilingualTranslation, setCollapseBilingualTranslation] = useState(session.collapseBilingualTranslation !== false);
     const [discardInvalidStickers, setDiscardInvalidStickers] = useState(session.discardInvalidStickers === true);
     // 流式生成：按会话区分（线上/线下），存 ChatSession 字段，默认关
@@ -1128,7 +1131,7 @@ export function ChatSettingsPanel({
                             <ChatInfoIcon icon={Sparkles} color={BINDING_ACCENTS.preset} />
                             <div className="menu-label-group">
                                 <span className="menu-label">线下摘要自动补提</span>
-                                <span className="menu-desc">仅当前会话：模型漏写 &lt;summary&gt; 时再发一次请求让它补；关闭则只调一次 API，漏了那轮就没摘要</span>
+                                <span className="menu-desc">仅当前会话：漏写摘要时最多补提一次；关闭或补提失败时，跨会话记忆使用正文节选</span>
                             </div>
                             <div className="menu-right">
                                 <Toggle
@@ -1139,6 +1142,51 @@ export function ChatSettingsPanel({
                                     }}
                                 />
                             </div>
+                        </div>
+                        <div className="menu-item">
+                            <ChatInfoIcon icon={Sparkles} color={BINDING_ACCENTS.preset} />
+                            <div className="menu-label-group">
+                                <span className="menu-label">线下摘要长度</span>
+                                <span className="menu-desc">仅当前会话，不影响正文与其他预设</span>
+                            </div>
+                            <div className="menu-right">
+                                <select
+                                    className="ui-input"
+                                    aria-label="线下摘要长度"
+                                    value={offlineSummaryMode}
+                                    onChange={e => {
+                                        const mode: OfflineSummaryMode = normalizeOfflineSummaryMode(e.target.value);
+                                        setOfflineSummaryMode(mode);
+                                        updateSession({ offlineSummaryMode: mode });
+                                    }}
+                                >
+                                    <option value="adaptive">智能适应</option>
+                                    <option value="compact">精简</option>
+                                    <option value="detailed">详细</option>
+                                    <option value="preset">跟随预设</option>
+                                </select>
+                            </div>
+                        </div>
+                        <div className="px-4 py-3">
+                            <div className="menu-label">自定义摘要规则</div>
+                            <div className="menu-desc mb-2">可选，例如：重点记录承诺、约会时间与关系变化。留空使用所选模式。</div>
+                            <textarea
+                                className="ui-textarea w-full"
+                                aria-label="自定义摘要规则"
+                                rows={3}
+                                maxLength={1000}
+                                value={offlineSummaryDraft}
+                                placeholder="输入你希望摘要重点记录的内容"
+                                onChange={e => setOfflineSummaryDraft(e.target.value)}
+                            />
+                            {offlineSummaryDraft !== savedOfflineSummaryInstruction && (
+                                <button type="button" className="ui-btn ui-btn-outline mt-2" onClick={() => {
+                                    const value = offlineSummaryDraft.trim();
+                                    updateSession({ offlineSummaryInstruction: value });
+                                    setOfflineSummaryDraft(value);
+                                    setSavedOfflineSummaryInstruction(value);
+                                }}>保存摘要规则</button>
+                            )}
                         </div>
                         <button className="menu-item" onClick={() => setShowScreenEffects(true)}>
                             <ChatInfoIcon icon={Sparkles} color={BINDING_ACCENTS.preset} />

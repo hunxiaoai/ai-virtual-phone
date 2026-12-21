@@ -65,9 +65,12 @@ export type ChatSession = {
     streamOffline?: boolean;
     /**
      * 线下摘要自动补提：模型没写 <summary> 时再发一次小请求让它补。默认开；
-     * 关掉就只调一次 API，那一轮没摘要（不进短期记忆的事件流）。按次计费的接口想省一半调用时关它。
+     * 关闭或补提失败时，跨会话记忆使用标明来源的正文节选；不额外调用 API。
      */
     offlineSummaryRetry?: boolean;
+    /** 线下剧情摘要策略；不改变正文或其他预设。 */
+    offlineSummaryMode?: "adaptive" | "compact" | "detailed" | "preset";
+    offlineSummaryInstruction?: string;
     // Group chat fields
     isGroup?: boolean;
     groupName?: string;

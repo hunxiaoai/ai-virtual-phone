@@ -161,3 +161,55 @@ test('opening a private conversation cannot mount the obsolete automatic merge d
     const list=await readFile(new URL('../components/chat/chat-message-list.tsx',import.meta.url),'utf8');
     assert.doesNotMatch(list,/findPromptableDuplicateSessionGroups|mergeDuplicateSessionGroup|检测到相同角色的重复会话/);
 });
+
+test('summary policy defaults to factual adaptive mode, supports settings and custom tag',()=>{
+    const rule=offline.buildOfflineSummaryInstruction('event',{});
+    assert.match(rule,/100–200字/);
+    assert.match(rule,/300–500字/);
+    assert.match(rule,/人物姓名/);
+    assert.match(rule,/计划与猜测/);
+    assert.match(rule,/<event>本轮摘要<\/event>/);
+    assert.match(offline.buildOfflineSummaryInstruction('summary',{offlineSummaryMode:'compact'}),/50–150字/);
+    assert.match(offline.buildOfflineSummaryInstruction('summary',{offlineSummaryMode:'detailed'}),/300–500字/);
+    assert.equal(offline.buildOfflineSummaryInstruction('summary',{offlineSummaryMode:'preset'}),'');
+    assert.match(offline.buildOfflineSummaryInstruction('summary',{offlineSummaryMode:'preset',offlineSummaryInstruction:'约定地点'}),/约定地点/);
+    assert.match(offline.buildOfflineSummaryInstruction('summary',{},true),/只输出摘要字段/);
+    const messages=[{role:'system',content:'preset'},{role:'user',content:'story'}];
+    offline.appendOfflineSummaryInstruction(messages,'summary',{});
+    assert.equal(messages.length,3);
+    assert.equal(messages.at(-1).content,'story');
+    assert.equal(messages[0].content,'preset');
+});
+
+test('summary parser accepts whitespace and attributes, skips blank fields and reasoning examples',()=>{
+    const parsed=offline.parseOfflineResponse('<think><summary>示例</summary></think><content>白白说去骑马。<inner>私人心声</inner></content><event> </event><event source="actual">白白提议12月24日15点骑马。</event >','event');
+    assert.equal(parsed.summary,'白白提议12月24日15点骑马。');
+    assert.match(parsed.content,/私人心声/);
+    assert.equal(offline.parseOfflineResponse('<think><summary>示例</summary></think><content>正文</content>','summary').summary,'');
+    assert.equal(offline.parseOfflineResponse('<custom><summary>假摘要</summary></custom><content>正文</content>','summary','custom').summary,'');
+});
+
+test('missing summaries preserve bounded plot excerpts only within original audience',()=>{
+    const group=chat.createGroupSession('missing-summary',['a','c']);
+    const story='白白约黑黑于2026-12-24下午骑马。'+'中间'.repeat(400)+'黑黑同意带棕色马靴。';
+    const entry=offline.appendChatOfflineTurn({sessionId:group.id,userContent:'推进剧情',assistantContent:'<think>模型内部内容</think><inner>角色心声</inner>'+story,summary:'',summaryTag:'summary',rawText:'不应读取的原文',reasoningText:'不应读取的推理'});
+    change(group.id,['a','b']);
+    const projection=offline.loadChatOfflineProjectionEntries('c').find(e=>e.id.endsWith(entry.id));
+    assert.ok(projection);
+    assert.match(projection.content,/摘要缺失/);
+    assert.match(projection.content,/2026-12-24/);
+    assert.match(projection.content,/棕色马靴/);
+    assert.doesNotMatch(projection.content,/模型内部内容|角色心声|不应读取/);
+    assert.ok(projection.content.length<750);
+    assert.ok(!offline.loadChatOfflineProjectionEntries('b').some(e=>e.id.endsWith(entry.id)));
+    offline.updateChatOfflineTurn(group.id,entry.id,{summary:'白白提议，黑黑答应。'});
+    assert.match(offline.loadChatOfflineProjectionEntries('c').find(e=>e.id.endsWith(entry.id)).content,/白白提议，黑黑答应/);
+    assert.doesNotMatch(offline.loadChatOfflineProjectionEntries('c').find(e=>e.id.endsWith(entry.id)).content,/摘要缺失/);
+});
+
+test('a recovered summary replaces blank or broken XML and is visible to future turns',()=>{
+    const parsed=offline.parseOfflineResponse('<content>白白提议骑马。</content><summary>','summary');
+    const saved=offline.attachRecoveredOfflineSummary(parsed,'白白提议骑马，时间待定。');
+    assert.equal(offline.parseOfflineResponse(saved.rawText,'summary').summary,saved.summary);
+    assert.equal(offline.parseOfflineResponse(saved.rawText,'summary').content,parsed.content);
+});
