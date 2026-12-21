@@ -345,8 +345,9 @@ async function buildGroupChatPromptMessages(
         const worldBooks = promptProfile?.enableWorldBooks === false
             ? []
             : (charSlot.worldBookIds || []).map(id => allWorldBooks.find(w => w.id === id)).filter(Boolean) as typeof allWorldBooks;
-        const { wbActivationContext } = prepareShortTermContext(charId, "group_chat", {
+        const { memoryRecallContext } = prepareShortTermContext(charId, "group_chat", {
             userName,
+            history,
             excludeGroupSessionId: isOfflineMode ? undefined : session.id,
             excludeOfflineSessionId: options?.excludeOfflineSessionId,
             promptTimestampOptions: getPromptTimestampOptionsForTimeContext(memberTimeContext),
@@ -354,8 +355,8 @@ async function buildGroupChatPromptMessages(
         let coreMemories = "", longTermMemories = "";
         try {
             const [coreResults, results] = await Promise.all([
-                retrieveCoreMemoriesForPrompt(charId, memConfig),
-                retrieveMemoriesForPrompt(charId, wbActivationContext, memConfig),
+                retrieveCoreMemoriesForPrompt(charId, memConfig).catch(() => []),
+                retrieveMemoriesForPrompt(charId, memoryRecallContext, memConfig).catch(() => []),
             ]);
             coreMemories = formatCoreMemories(coreResults);
             longTermMemories = formatLongTermMemories(results);

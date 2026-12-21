@@ -4,66 +4,88 @@
 import type { MemoryConfig, MemoryEntry } from "./memory-types";
 import { loadMemoryEntriesByType } from "./memory-storage";
 import { resolveAuxiliaryApiConfig } from "./settings-storage";
-import { generateEmbedding, resolveEmbeddingModel, cosineSimilarity } from "./memory-embedding";
+import { generateEmbedding, resolveEmbeddingModel, cosineSimilarity, keywordSearch } from "./memory-embedding";
 import { estimateTokens } from "./token-counter";
 
 /**
- * Retrieve relevant long-term memories for prompt injection.
- * Strategy:
- *   1. Total tokens <= longTermTokenBudget → return all
- *   2. Over budget + embedding API configured → vector-rank, fill until budget
- *   3. Over budget + no embedding → time-sorted (newest first), fill until budget
- * Embedding API is resolved from auxiliary binding (global, not per-character).
+ * Recall only the requested role's memories. Avoid an embedding request if all
+ * entries fit or there is no useful query. Keyword matches and recent entries
+ * remain available even when vectors are missing, incompatible, or unavailable.
  */
 export async function retrieveMemoriesForPrompt(
     characterId: string,
     currentContext: string,
     config: MemoryConfig
 ): Promise<MemoryEntry[]> {
-    const longTermEntries = await loadMemoryEntriesByType(characterId, "long_term");
-    if (longTermEntries.length === 0 || !currentContext.trim()) return [];
-
     const budget = config.longTermTokenBudget;
+    if (!(budget > 0)) return [];
+    const longTermEntries = await loadMemoryEntriesByType(characterId, "long_term");
+    if (longTermEntries.length === 0) return [];
 
-    // Calculate total tokens for all entries
-    let totalTokens = 0;
-    for (const entry of longTermEntries) {
-        totalTokens += estimateTokens(entry.content) + 4;
-    }
+    const totalTokens = longTermEntries.reduce((total, entry) => total + entryCost(entry), 0);
+    if (totalTokens <= budget) return longTermEntries;
 
-    // Strategy 1: all fit within budget → return all
-    if (totalTokens <= budget) {
-        return longTermEntries;
-    }
+    const recent = [...longTermEntries].sort(
+        (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+    );
+    // Don't spend retrieval work on individual entries that cannot fit.
+    const eligible = recent.filter(entry => entryCost(entry) <= budget);
+    const query = currentContext.trim();
+    if (!query || eligible.length === 0) return fillByBudget(eligible, budget);
 
-    // Strategy 2: vector recall enabled + embedding API configured → vector search, fill by relevance
-    const embeddingApiConfig = config.vectorRecallEnabled ? resolveAuxiliaryApiConfig("embeddingApiConfigId") : null;
-    if (embeddingApiConfig && resolveEmbeddingModel(embeddingApiConfig)) {
-        const queryEmbedding = await generateEmbedding(currentContext, embeddingApiConfig);
-        if (queryEmbedding) {
-            const withEmbeddings = longTermEntries.filter(m => m.embedding && m.embedding.length > 0);
-            if (withEmbeddings.length > 0) {
-                const scored = withEmbeddings.map(entry => ({
-                    entry,
-                    score: cosineSimilarity(queryEmbedding, entry.embedding!),
-                }));
-                scored.sort((a, b) => b.score - a.score);
-                return fillByBudget(scored.map(s => s.entry), budget);
+    let vectorRanked: MemoryEntry[] = [];
+    const vectorCandidates = eligible.filter(entry => isUsableVector(entry.embedding));
+    if (config.vectorRecallEnabled && vectorCandidates.length > 0) {
+        try {
+            const apiConfig = resolveAuxiliaryApiConfig("embeddingApiConfigId");
+            if (apiConfig && resolveEmbeddingModel(apiConfig)) {
+                const queryEmbedding = await generateEmbedding(query, apiConfig);
+                if (isUsableVector(queryEmbedding)) {
+                    vectorRanked = vectorCandidates
+                        .filter(entry => entry.embedding!.length === queryEmbedding.length)
+                        .map(entry => ({ entry, score: cosineSimilarity(queryEmbedding, entry.embedding!) }))
+                        .filter(result => Number.isFinite(result.score))
+                        .sort((a, b) => b.score - a.score)
+                        .map(result => result.entry);
+                }
             }
+        } catch {
+            // A retrieval/config failure must not erase role memory.
         }
     }
 
-    // Strategy 3: no embedding support → newest first, fill by budget
-    const sorted = [...longTermEntries].sort(
-        (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
-    );
-    return fillByBudget(sorted, budget);
+    const vectorIds = new Set(vectorRanked.map(entry => entry.id));
+    const withoutVectors = eligible.filter(entry => !vectorIds.has(entry.id));
+    const keywordRanked = keywordSearch(query, withoutVectors, withoutVectors.length)
+        .filter(result => result.score > 0)
+        .map(result => result.entry);
+
+    // Give matching unindexed memories a chance even when old vectors exist.
+    // Otherwise use the existing vector ranking, with recency as final fallback.
+    const seen = new Set<string>();
+    const ranked = [...keywordRanked, ...vectorRanked, ...eligible].filter(entry => {
+        if (seen.has(entry.id)) return false;
+        seen.add(entry.id);
+        return true;
+    });
+    return fillByBudget(ranked, budget);
+}
+
+function isUsableVector(value: number[] | null | undefined): value is number[] {
+    if (!Array.isArray(value) || !value.length || !value.every(Number.isFinite)) return false;
+    const magnitudeSquared = value.reduce((sum, n) => sum + n * n, 0);
+    return Number.isFinite(magnitudeSquared) && magnitudeSquared > 0;
+}
+
+function entryCost(entry: MemoryEntry): number {
+    return estimateTokens(entry.content) + 4;
 }
 
 export async function retrieveCoreMemoriesForPrompt(
     characterId: string,
     config: MemoryConfig,
 ): Promise<MemoryEntry[]> {
+    if (!(config.coreMemoryTokenBudget > 0)) return [];
     const coreEntries = await loadMemoryEntriesByType(characterId, "core");
     if (coreEntries.length === 0) return [];
 
@@ -79,13 +101,13 @@ export async function retrieveCoreMemoriesForPrompt(
     return fillByBudget(sorted, config.coreMemoryTokenBudget);
 }
 
-/** Pick entries in order until token budget is exhausted. */
+/** Pick entries in priority order, skipping entries too large for remaining budget. */
 function fillByBudget(entries: MemoryEntry[], budget: number): MemoryEntry[] {
     const result: MemoryEntry[] = [];
     let used = 0;
     for (const entry of entries) {
-        const tokens = estimateTokens(entry.content) + 4;
-        if (used + tokens > budget) break;
+        const tokens = entryCost(entry);
+        if (used + tokens > budget) continue;
         result.push(entry);
         used += tokens;
     }

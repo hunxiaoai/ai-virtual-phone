@@ -914,6 +914,49 @@ export function filterTimelineByAllowedSources(
 }
 
 /**
+ * Build a separate recall query from role-visible events and the current
+ * conversation, including unsaved latest turns. A persisted message is not
+ * counted twice; hidden/retracted turns cannot reappear via a stale entry.
+ */
+function buildMemoryRecallContext(timeline: NativeTimelineEntry[], history: ChatMessage[]): string {
+    const messageKey = (sessionId: string, id: string) => JSON.stringify([sessionId, id]);
+    const saved = new Map<string, NativeTimelineEntry>();
+    for (const entry of timeline) {
+        const sessionId = entry.groupSessionId ?? entry.sessionId;
+        if (sessionId && (entry.sourceApp === "chat" || entry.sourceDetail === "chat_offline")) {
+            saved.set(messageKey(sessionId, entry.id), entry);
+        }
+    }
+    const liveKeys = new Set<string>();
+    const live = new Map<string, string>();
+    for (const msg of history) {
+        const key = messageKey(msg.sessionId, msg.id);
+        if (msg.isRetracted || isPromptHiddenChatMessage(msg) || msg.status === "failed") {
+            liveKeys.add(key);
+            live.delete(key);
+            continue;
+        }
+        if (msg.role !== "user" && msg.role !== "assistant") continue;
+        // Reuse the richer formatted entry for persisted media; otherwise
+        // prefer the live text so edited/current messages drive recall.
+        const content = stripStateAndInnerForPrompt(msg.content || "");
+        const recallText = content || saved.get(key)?.content;
+        if (!recallText) continue;
+        live.set(key, recallText);
+    }
+    const latestLive = [...live.entries()].slice(-5);
+    for (const [key] of latestLive) liveKeys.add(key);
+    const recent = timeline.filter(entry => {
+        const sessionId = entry.groupSessionId ?? entry.sessionId;
+        return !sessionId || (entry.sourceApp !== "chat" && entry.sourceDetail !== "chat_offline")
+            || !liveKeys.has(messageKey(sessionId, entry.id));
+    }).slice(-10).map(entry => entry.content);
+    // The current conversation must influence recall even if it has not
+    // been persisted yet or other apps have newer wall-clock timestamps.
+    return [...recent, ...latestLive.map(([, content]) => content)].join("\n");
+}
+
+/**
  * Unified interface for all modules to get short-term memory context.
  *
  * Returns `RecentBlock[]` + `truncatedHistory`.
@@ -940,6 +983,7 @@ export function prepareShortTermContext(
     recentBlocks: RecentBlock[];
     truncatedHistory: ChatMessage[];
     wbActivationContext: string;
+    memoryRecallContext: string;
     unifiedRecentItems: UnifiedRecentItem[];
 } {
     const timeAware = resolvePromptTimeAware(options?.timeAware);
@@ -959,6 +1003,7 @@ export function prepareShortTermContext(
     const budget = memConfig.shortTermTokenBudget;
     const currentTag = getFeatureTag(appId);
     const history = options?.history ?? [];
+    const memoryRecallContext = buildMemoryRecallContext(timeline, history);
     const characterName = loadCharacters().find(c => c.id === characterId)?.name ?? "角色";
     const wrapsCurrentHistory = appId === "chat" || appId === "group_chat" || appId === "story" || appId === "vn" || appId === "adventure";
     const skipDirectChatEntries = appId === "chat" && !options?.includeDirectChatEntries;
@@ -1175,7 +1220,7 @@ export function prepareShortTermContext(
         });
     }
 
-    return { recentBlocks, truncatedHistory, wbActivationContext, unifiedRecentItems };
+    return { recentBlocks, truncatedHistory, wbActivationContext, memoryRecallContext, unifiedRecentItems };
 }
 
 export function prepareGroupShortTermContext(

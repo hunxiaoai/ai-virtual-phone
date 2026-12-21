@@ -138,3 +138,51 @@ test('scope annotation does not pollute the keyword activation text', () => {
     assert.match(context.wbActivationContext, /private A fact/);
     assert.doesNotMatch(context.wbActivationContext, /仅以下角色知晓/);
 });
+
+test('recall query uses freshly sent group text, each role retains its own private memory scope', () => {
+    const live = [...messages['group-b'], msg('fresh', 'group-b', '明天去马场看Maeve', at(8))];
+    for (const id of ids) {
+        const context = prepareShortTermContext(id, 'group_chat', { history: live });
+        assert.match(context.memoryRecallContext, /明天去马场看Maeve/);
+        assert.match(context.memoryRecallContext, /shared A fact/);
+        assert.equal(context.memoryRecallContext.split('shared B fact').length - 1, 1);
+        assert.doesNotMatch(context.memoryRecallContext, /retracted fact|outsider fact/);
+        if (id !== 'a') assert.doesNotMatch(context.memoryRecallContext, /private A fact/);
+        if (id !== 'b') assert.doesNotMatch(context.memoryRecallContext, /private B fact/);
+    }
+});
+
+test('recall uses latest edited or unsaved direct history without duplicate stale content', () => {
+    const live = [
+        msg('same-id', 'private-a', 'corrected private A', at(4)),
+        msg('fresh', 'private-a', 'new promise', at(8)),
+        msg('hidden-tool', 'private-a', 'hidden memory request', at(9), { mediaType: 'memory_write_request' }),
+        msg('hidden-retract', 'private-a', 'retracted live text', at(10), { isRetracted: true }),
+        msg('failed', 'private-a', 'failed live text', at(11), { status: 'failed' }),
+    ];
+    const c = prepareShortTermContext('a', 'chat', { history: live });
+    assert.match(c.memoryRecallContext, /corrected private A/);
+    assert.match(c.memoryRecallContext, /new promise/);
+    assert.doesNotMatch(c.memoryRecallContext, /private A fact|private B fact|hidden memory request|retracted live text|failed live text/);
+    assert.match(c.wbActivationContext, /private A fact/); // unrelated worldbook behavior preserved
+});
+
+test('an explicitly retracted live message also suppresses its stale stored version in recall', () => {
+    const live = [msg('same-id', 'private-a', 'private A fact', at(4), { isRetracted: true })];
+    const c = prepareShortTermContext('a', 'chat', { history: live });
+    assert.doesNotMatch(c.memoryRecallContext, /private A fact/);
+});
+
+test('live conversation still drives recall when historical group source is disabled', () => {
+    const old = globalThis.__roleMemoryFixture.config.shortTermAllowedSources;
+    globalThis.__roleMemoryFixture.config.shortTermAllowedSources = { group_chat: false };
+    try {
+        const c = prepareShortTermContext('a', 'group_chat', {
+            history: [msg('fresh', 'group-b', 'current group question', at(9))]
+        });
+        assert.match(c.memoryRecallContext, /current group question/);
+        assert.doesNotMatch(c.memoryRecallContext, /shared A fact|shared B fact|offline shared fact/);
+    } finally {
+        globalThis.__roleMemoryFixture.config.shortTermAllowedSources = old;
+    }
+});
