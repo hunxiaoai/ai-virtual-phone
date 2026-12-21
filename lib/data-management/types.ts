@@ -21,6 +21,8 @@ export type IndexedDbSource = {
 
 export type KvSource = {
   type: "kv";
+  /** Backup/clear only, excluded from character local-data tools. */
+  characterToolsHidden?: boolean;
   keys?: string[];
   prefixes?: string[];
   includeAll?: boolean;

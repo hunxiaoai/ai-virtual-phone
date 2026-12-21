@@ -31,6 +31,8 @@ const KV_BACKUP_EXCLUDED_KEYS = [
 // data is stored (a new kv key, a moved key, a new IndexedDB store) MUST be
 // mirrored here in the same change — otherwise that data silently disappears
 // from backups and from the tool even though it is still physically in storage.
+export const SIDE_STORY_KV_PREFIX = "side-story:v1:";
+
 const PRIMARY_DATA_MODULES: DataModuleDefinition[] = [
   {
     id: "chat",
@@ -330,6 +332,7 @@ const PRIMARY_DATA_MODULES: DataModuleDefinition[] = [
     large: true,
     sources: [
       { type: "indexeddb", dbName: "AiPhoneStoryDB", label: "故事" },
+      { type: "kv", label: "独立番外", prefixes: [SIDE_STORY_KV_PREFIX], characterToolsHidden: true },
       { type: "indexeddb", dbName: "AiPhoneVnDB", label: "漫卷" },
       { type: "indexeddb", dbName: "AiPhoneMapDB", label: "地图冒险" },
       { type: "indexeddb", dbName: "AiPhoneDwellingDB", label: "住宅" },
@@ -394,7 +397,7 @@ export const DATA_MODULES: DataModuleDefinition[] = [
         excludeKeys: [...ownedKvKeys, ...KV_BACKUP_EXCLUDED_KEYS],
         excludePrefixes: ownedKvPrefixes,
       },
-      { type: "localStorage", label: "浏览器遗留缓存", includeAll: true, excludeKeys: RESERVED_LOCAL_STORAGE_KEYS },
+      { type: "localStorage", label: "浏览器遗留缓存", includeAll: true, excludeKeys: RESERVED_LOCAL_STORAGE_KEYS, excludePrefixes: [SIDE_STORY_KV_PREFIX] },
     ],
   },
 ];

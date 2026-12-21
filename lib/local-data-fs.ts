@@ -1,5 +1,10 @@
-import { DATA_MODULES } from "./data-management/modules";
+import { DATA_MODULES as BACKUP_DATA_MODULES } from "./data-management/modules";
 import type { DataModuleDefinition, IndexedDbSource, KvSource, LocalStorageSource } from "./data-management/types";
+
+// Private branches remain in backups, but cannot be discovered or opened by character tools.
+const DATA_MODULES = BACKUP_DATA_MODULES.map(module => ({
+    ...module, sources: module.sources.filter(source => source.type !== "kv" || !source.characterToolsHidden),
+}));
 
 export type LocalDataListInput = {
     path?: string;

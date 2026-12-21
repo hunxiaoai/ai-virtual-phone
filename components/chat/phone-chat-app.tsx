@@ -1,13 +1,14 @@
 "use client";
 
 import { memo, useState, useEffect, useRef } from "react";
+import { SideStoryPanel } from "./side-story-panel";
 import { ChatMessageList } from "./chat-message-list";
 import { ChatContactsList } from "./chat-contacts-list";
 import { MomentsFeed } from "./moments-feed";
 import { ChatRoom } from "./chat-room";
 import { MascotChatRoom } from "./mascot-chat-room";
 import { UserProfilePanel } from "./user-profile-panel";
-import { MessageCircle, Users, Aperture, UserRound } from "lucide-react";
+import { MessageCircle, Users, Aperture, UserRound, BookOpen } from "lucide-react";
 import { ChatSession, loadChatSessions, pushChatMessage, hydrateChatStorage } from "@/lib/chat-storage";
 import { notifyMascotPageContext } from "@/lib/mascot-events";
 import { loadCharacters } from "@/lib/character-storage";
@@ -18,7 +19,7 @@ import { CHAT_OPEN_SESSION_EVENT, CHAT_OPEN_ADD_CONTACT_EVENT } from "@/lib/chat
 import { CHAT_SESSIONS_MERGED_EVENT, type ChatSessionsMergedDetail } from "@/lib/chat-session-merge";
 import { getMascotSettingsSnapshot } from "@/lib/mascot-settings";
 
-type TabKey = "messages" | "contacts" | "feeds" | "me";
+type TabKey = "messages" | "contacts" | "feeds" | "side-stories" | "me";
 
 export type PhoneChatAppProps = {
     onClose: () => void;
@@ -263,6 +264,7 @@ export const PhoneChatApp = memo(function PhoneChatApp({ onClose, initialSession
                     />
                 )}
                 {activeTab === "feeds" && <MomentsFeed onCloseApp={onClose} />}
+                {activeTab === "side-stories" && !activeSession && !activeMascot && <SideStoryPanel onClose={() => setActiveTab("messages")} />}
                 {activeTab === "me" && <UserProfilePanel onClose={() => setActiveTab("messages")} />}
             </div>
 
@@ -288,6 +290,13 @@ export const PhoneChatApp = memo(function PhoneChatApp({ onClose, initialSession
                 >
                     <CompassIcon active={activeTab === "feeds"} />
                     <span style={{ fontSize: "calc(10px*var(--app-text-scale,1))", color: activeTab === "feeds" ? undefined : "var(--c-text)" }}>动态</span>
+                </button>
+                <button
+                    className={`chat-tab ${activeTab === "side-stories" ? "chat-tab-active" : ""}`}
+                    onClick={() => setActiveTab("side-stories")}
+                >
+                    <BookOpen size={24} />
+                    <span style={{ fontSize: "calc(10px*var(--app-text-scale,1))", color: activeTab === "side-stories" ? undefined : "var(--c-text)" }}>番外</span>
                 </button>
                 <button
                     className={`chat-tab ${activeTab === "me" ? "chat-tab-active" : ""}`}

@@ -237,3 +237,20 @@ export function kvKeysWithPrefix(prefix: string): string[] {
 export function kvEntries(): Array<{ key: string; value: string }> {
     return Array.from(_cache.entries()).map(([key, value]) => ({ key, value }));
 }
+
+// Atomic compare-and-set for independent versioned records (including deletion).
+// Update the in-memory cache only after a successful IndexedDB transaction;
+// no fire-and-forget writes or fallback migration for these records.
+export async function kvCompareAndSet(key: string, expected: string | null, next: string | null): Promise<boolean> {
+    if (!_hydrated) throw new Error("KV database not hydrated");
+    const result = await kvDb.transaction("rw", kvDb.entries, async () => {
+        const current = (await kvDb.entries.get(key))?.value ?? null;
+        if (current !== expected) return { ok: false, value: current };
+        if (next === null) await kvDb.entries.delete(key);
+        else await kvDb.entries.put({ key, value: next });
+        return { ok: true, value: next };
+    });
+    if (result.value === null) _cache.delete(key);
+    else _cache.set(key, result.value);
+    return result.ok;
+}
