@@ -1,5 +1,5 @@
 // lib/chat-session-merge.ts
-// 重复会话检测与合并：同一角色的单聊、同一批成员的群聊算重复。
+// 重复会话检测仅适用于单聊；群聊有独立身份，同成员并不代表重复。
 // 合并 = 线上消息 + 线下记录全部并入最近活跃的那个会话，其余会话走一站式删除。
 // 用户可以按组选择合并或保留；选了「不合并」的组记签名，成员不变就不再提醒。
 
@@ -28,7 +28,7 @@ export type ChatSessionsMergedDetail = {
 };
 
 export type DuplicateSessionGroup = {
-    /** 去重键：单聊按 contactId，群聊按成员集合（围观群单算） */
+    /** 自动检测的去重键：仅单聊按 contactId。 */
     key: string;
     /** 键 + 具体会话 id 列表：「暂不合并」按签名记账，再出现新的重复会话会重新提醒 */
     signature: string;
@@ -55,10 +55,10 @@ function sessionActivityTime(session: ChatSession): number {
 }
 
 function duplicateKey(session: ChatSession): string | null {
-    if (!session.isGroup) return `direct:${session.contactId}`;
-    const members = [...(session.participantIds || [])].sort();
-    if (members.length === 0) return null;
-    return `group:${session.isSpectator ? "1" : "0"}:${members.join(",")}`;
+    // 同一组成员可以同时拥有多个独立群聊，甚至可以使用相同群名。
+    // 不能因为成员相同而将不同群的记录合并或删除。
+    if (session.isGroup) return null;
+    return `direct:${session.contactId}`;
 }
 
 export function findDuplicateSessionGroups(): DuplicateSessionGroup[] {
@@ -96,8 +96,7 @@ export function findDuplicateSessionGroups(): DuplicateSessionGroup[] {
             sessions: sorted,
         });
     }
-    // 群聊在前（用户场景以重复群为主），组内已按活跃排序
-    return groups.sort((a, b) => Number(b.isGroup) - Number(a.isGroup));
+    return groups;
 }
 
 function loadDismissedSignatures(): Set<string> {

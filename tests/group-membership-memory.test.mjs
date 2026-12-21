@@ -53,7 +53,7 @@ const hooks = registerHooks({
 const chat=await import('../lib/chat-storage.ts');
 const offline=await import('../lib/chat-offline-storage.ts');
 const {buildOfflinePromptHistory}=await import('../lib/offline-prompt-builder.ts');
-const {mergeDuplicateSessionGroup}=await import('../lib/chat-session-merge.ts');
+const {mergeDuplicateSessionGroup,findDuplicateSessionGroups,findPromptableDuplicateSessionGroups}=await import('../lib/chat-session-merge.ts');
 hooks.deregister();
 await chat.hydrateChatStorage();
 const find=id=>chat.loadChatSessions().find(s=>s.id===id);
@@ -137,4 +137,27 @@ test('empty audience is explicit, and new group records do not alter private cha
     const direct=chat.createOrGetSession('a');
     const privateMessage=push(direct.id,'private');
     assert.equal(privateMessage.groupMemoryParticipantIds,undefined);
+});
+
+test('same-roster or same-name groups are independent; duplicate scanning never proposes merging them',()=>{
+    const first=chat.createGroupSession('测试1',['a','b']);
+    const second=chat.createGroupSession('测试2',['b','a']);
+    const third=chat.createGroupSession('测试1',['a','b']);
+    push(first.id,'first separate group');
+    push(second.id,'second separate group');
+    push(third.id,'third separate group');
+    const direct=chat.createOrGetSession('a');
+    assert.equal(direct.isGroup,undefined);
+    assert.ok(!findDuplicateSessionGroups().some(g=>g.isGroup));
+    assert.ok(!findPromptableDuplicateSessionGroups().some(g=>g.isGroup));
+    for (const [group,content] of [[first,'first separate group'],[second,'second separate group'],[third,'third separate group']]) {
+        assert.ok(find(group.id), 'group still exists');
+        assert.deepEqual(chat.loadChatMessages(group.id).map(m=>m.content),[content]);
+    }
+});
+
+test('opening a private conversation cannot mount the obsolete automatic merge dialog',async()=>{
+    const {readFile}=await import('node:fs/promises');
+    const list=await readFile(new URL('../components/chat/chat-message-list.tsx',import.meta.url),'utf8');
+    assert.doesNotMatch(list,/findPromptableDuplicateSessionGroups|mergeDuplicateSessionGroup|检测到相同角色的重复会话/);
 });
