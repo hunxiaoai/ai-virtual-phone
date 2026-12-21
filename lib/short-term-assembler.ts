@@ -5,6 +5,7 @@
 
 import { isReadingDiscussMessage, isSystemInstructionMessage, loadChatSessions, loadChatMessages, type ChatMessage } from "./chat-storage";
 import { buildGroupAdminBracketText } from "./group-admin";
+import { isGroupMemoryEvent, mergeRoleMemoryEntries, roleMemoryEventKey } from "./role-memory-scope";
 import { loadMomentPosts, loadMomentComments } from "./moments-storage";
 import { loadCharacters } from "./character-storage";
 import { resolveUserIdentity } from "./settings-storage";
@@ -292,6 +293,7 @@ export function loadNativeTimeline(
                         id: msg.id,
                         sourceApp: "chat",
                         sourceDetail: "system",
+                        sessionId: session.id,
                         timestamp: msg.createdAt,
                         content: `${msgLabel} [系统指令] ${msg.content || ""}`,
                     });
@@ -304,6 +306,7 @@ export function loadNativeTimeline(
                         id: msg.id,
                         sourceApp: "chat",
                         sourceDetail: "system",
+                        sessionId: session.id,
                         timestamp: msg.createdAt,
                         content: `${msgLabel} ${mTitle}未被检索到，播放失败`,
                     });
@@ -313,6 +316,7 @@ export function loadNativeTimeline(
                     id: msg.id,
                     sourceApp: "chat",
                     sourceDetail: "system",
+                    sessionId: session.id,
                     timestamp: msg.createdAt,
                     content: `${msgLabel} ${msg.content || ""}`,
                 });
@@ -383,6 +387,7 @@ export function loadNativeTimeline(
                 id: msg.id,
                 sourceApp: "chat",
                 sourceDetail: "direct",
+                sessionId: session.id,
                 timestamp: msg.createdAt,
                 content: `${msgLabel} ${sender}: ${content}`,
             });
@@ -898,7 +903,7 @@ export function filterTimelineByAllowedSources(
     return entries.filter(entry => {
         const source = entry.sourceApp;
         if (source === "chat") {
-            if (entry.sourceDetail === "group") return rules.group_chat !== false;
+            if (isGroupMemoryEvent(entry)) return rules.group_chat !== false;
             return rules.chat !== false;
         }
         if (source === "story") return rules.story !== false;
@@ -1173,10 +1178,6 @@ export function prepareShortTermContext(
     return { recentBlocks, truncatedHistory, wbActivationContext, unifiedRecentItems };
 }
 
-function buildNativeTimelineKey(entry: NativeTimelineEntry): string {
-    return [entry.sourceApp, entry.sourceDetail ?? "", entry.groupSessionId ?? "", entry.id].join(":");
-}
-
 export function prepareGroupShortTermContext(
     characterIds: string[],
     history: ChatMessage[],
@@ -1194,7 +1195,7 @@ export function prepareGroupShortTermContext(
     unifiedRecentItems: UnifiedRecentItem[];
 } {
     const uniqueCharacterIds = [...new Set(characterIds)];
-    const timelineByKey = new Map<string, NativeTimelineEntry>();
+    const roleTimelines: { characterId: string; entries: NativeTimelineEntry[] }[] = [];
     const timeAware = resolvePromptTimeAware(options?.timeAware);
     const memConfig = loadMemoryConfig();
     const allowed = memConfig.shortTermAllowedSources ?? {};
@@ -1208,18 +1209,20 @@ export function prepareGroupShortTermContext(
             promptTimestampOptions: options?.promptTimestampOptions,
         });
         timeline = filterTimelineByAllowedSources(timeline, allowed);
-        for (const entry of timeline) {
-            if (entry.sourceApp === "chat" && entry.sourceDetail === "group" && entry.groupSessionId === options?.excludeGroupSessionId) {
-                continue;
-            }
-            timelineByKey.set(buildNativeTimelineKey(entry), entry);
-        }
+        timeline = timeline.filter(entry => !(
+            entry.sourceApp === "chat" && entry.sourceDetail === "group"
+            && options?.excludeGroupSessionId && entry.groupSessionId === options.excludeGroupSessionId
+        ));
+        roleTimelines.push({ characterId, entries: timeline });
     }
 
-    const timeline = [...timelineByKey.values()].sort((a, b) => a.timestamp.localeCompare(b.timestamp));
+    const characters = loadCharacters();
+    const timeline = mergeRoleMemoryEntries(roleTimelines, id =>
+        characters.find(character => character.id === id)?.name ?? id,
+    );
     const activationPool = [
-        ...timeline.map(entry => ({ timestamp: entry.timestamp, content: entry.content })),
-        ...history.filter(msg => msg.mediaType !== "tool_notice").map(msg => ({ timestamp: msg.createdAt, content: msg.content })),
+        ...timeline.map(entry => ({ timestamp: entry.timestamp, content: entry.originalContent })),
+        ...history.filter(msg => !msg.isRetracted && !isPromptHiddenChatMessage(msg, options)).map(msg => ({ timestamp: msg.createdAt, content: msg.content })),
     ].sort((a, b) => a.timestamp.localeCompare(b.timestamp));
     const wbActivationContext = activationPool.slice(-10).map(item => item.content).join("\n");
 
@@ -1324,7 +1327,7 @@ export function prepareGroupShortTermContext(
     const entryMeta = new Map<string, NativeTimelineEntry>();
     for (const block of raw) {
         for (const entry of block.entries) {
-            const key = buildNativeTimelineKey(entry);
+            const key = roleMemoryEventKey(entry);
             entryMeta.set(key, entry);
             pool.push({
                 kind: "entry",
@@ -1381,7 +1384,7 @@ export function prepareGroupShortTermContext(
                 kind: "event",
                 timestamp: item.timestamp,
                 sourceApp: entry.sourceApp,
-                sourceTag: entry.sourceDetail === "group" ? "recent_group_chat" : (
+                sourceTag: isGroupMemoryEvent(entry) ? "recent_group_chat" : (
                     entry.sourceApp === "moments" ? "recent_moments" :
                         entry.sourceApp === "map" ? "recent_game" :
                             entry.sourceApp === "game" ? "recent_game" :

@@ -1,0 +1,140 @@
+// Run from repository root: node --test tests/role-memory-scope.test.mjs (Node 24+).
+// Execute the real timeline + prompt assembler with isolated in-memory storage
+// adapters, so no browser storage, real characters or model API is required.
+import assert from 'node:assert/strict';
+import { registerHooks } from 'node:module';
+import { test } from 'node:test';
+import { mergeRoleMemoryEntries } from '../lib/role-memory-scope.ts';
+
+const ids = ['a', 'b', 'c', 'd', 'e'];
+const chars = [...ids, 'outsider'].map(id => ({ id, name: id.toUpperCase() }));
+const sessions = [
+    { id: 'group-a', isGroup: true, groupName: 'A', participantIds: ids },
+    { id: 'group-b', isGroup: true, groupName: 'B', participantIds: ids },
+    { id: 'private-a', contactId: 'a' },
+    { id: 'private-b', contactId: 'b' },
+    { id: 'other', isGroup: true, groupName: 'Other', participantIds: ['outsider'] },
+];
+const msg = (id, sessionId, content, createdAt, extra = {}) =>
+    ({ id, sessionId, content, createdAt, role: 'user', ...extra });
+const at = n => `2026-01-01T12:${String(n).padStart(2, '0')}:00.000Z`;
+const messages = {
+    'group-a': [msg('1', 'group-a', 'shared A fact', at(1)), msg('hidden', 'group-a', 'retracted fact', at(2), { isRetracted: true })],
+    'group-b': [msg('2', 'group-b', 'shared B fact', at(3))],
+    'private-a': [msg('same-id', 'private-a', 'private A fact', at(4))],
+    'private-b': [msg('same-id', 'private-b', 'private B fact', at(4))],
+    other: [msg('3', 'other', 'outsider fact', at(5))],
+};
+globalThis.__roleMemoryFixture = {
+    chars, sessions, messages,
+    config: { shortTermTokenBudget: 100000, shortTermAllowedSources: {} },
+    offline: [
+        { id: 'offline-shared', sessionId: 'group-a', groupSessionId: 'group-a', timestamp: at(6), content: 'offline shared fact' },
+        { id: 'offline-private', sessionId: 'private-a', timestamp: at(7), content: 'offline private A' },
+    ],
+};
+
+const mock = {
+    'chat-storage': 'export const loadChatSessions=()=>f.sessions, loadChatMessages=id=>f.messages[id]??[], isReadingDiscussMessage=()=>false, isSystemInstructionMessage=()=>false;',
+    'character-storage': 'export const loadCharacters=()=>f.chars;',
+    'settings-storage': 'export const resolveUserIdentity=()=>({name:"User"});',
+    'memory-storage': 'export const loadMemoryConfig=()=>f.config;',
+    'token-counter': 'export const estimateTokens=s=>Math.ceil(s.length/2);',
+    'prompt-time': 'export const resolvePromptTimeAware=()=>false, formatPromptEventLabel=label=>"["+label+"]", formatPromptTimestamp=t=>t, formatStoredPromptEventContent=s=>s;',
+    'prompt-sanitizer': 'export const stripStateAndInnerForPrompt=s=>s;',
+    'user-macro': 'export const renderUserNameMacro=s=>s;',
+    'group-admin': 'export const buildGroupAdminBracketText=()=>"";',
+    'moments-storage': 'export const loadMomentPosts=()=>[], loadMomentComments=()=>[];',
+    'moments-comment-threading': 'export const buildTwoLevelMomentThreads=()=>[];',
+    'character-world-storage': 'export const canCharacterSeeMomentPost=()=>true, getVisibleMomentCommentsForCharacter=()=>[], getVisibleMomentLikesForCharacter=()=>[];',
+    'chat-share': 'export const formatXiaohongshuShareForPrompt=()=>"";',
+    'shopping-payment-request': 'export const formatShoppingPaymentRequestHistory=()=>"";',
+    'chat-offline-storage': `export const loadChatOfflineProjectionEntries=(id,options)=>f.offline.filter(e=>e.sessionId!==options?.excludeSessionId && f.sessions.some(s=>s.id===e.sessionId && (s.contactId===id||s.participantIds?.includes(id))));`,
+};
+for (const [moduleName, ...exports] of [
+    ['story-storage', 'loadStoryProjectionEntries'], ['vn-storage', 'loadVnProjectionEntries'],
+    ['map-storage', 'loadMapProjectionEntries', 'loadMapSharedProjectionEntries'],
+    ['game-storage', 'loadGameProjectionEntries'], ['diary-entry-storage', 'loadDiaryEntries'],
+    ['notewall-memory', 'loadNoteWallProjectionEntries'], ['xiaohongshu-memory', 'loadXiaohongshuProjectionEntries'],
+    ['black-market-storage', 'loadBlackMarketTheaterProjectionEntries'],
+    ['interview-magazine-memory', 'loadInterviewMagazineProjectionEntries'],
+    ['cocreate-memory', 'loadCoCreateProjectionEntries'], ['checkphone-storage', 'loadCheckPhoneProjectionEntries'],
+    ['custom-app-storage', 'loadCustomAppTimelineEntries'],
+]) mock[moduleName] = exports.map(name => `export const ${name}=()=>[];`).join('\n');
+
+const hooks = registerHooks({
+    resolve(specifier, context, next) {
+        if (context.parentURL?.endsWith('/lib/short-term-assembler.ts') && specifier.startsWith('./')) {
+            const name = specifier.slice(2);
+            if (name === 'role-memory-scope') return next(specifier + '.ts', context);
+            if (!Object.hasOwn(mock, name)) throw Error('Unmocked dependency: ' + name);
+            return { url: 'data:text/javascript,' + encodeURIComponent('const f=globalThis.__roleMemoryFixture;\n' + mock[name]), shortCircuit: true };
+        }
+        return next(specifier, context);
+    },
+});
+const { loadNativeTimeline, prepareGroupShortTermContext, prepareShortTermContext, filterTimelineByAllowedSources } =
+    await import('../lib/short-term-assembler.ts');
+hooks.deregister();
+
+const groupContext = (groupId, members = ids) =>
+    prepareGroupShortTermContext(members, messages[groupId], { excludeGroupSessionId: groupId, userName: 'User' });
+const events = context => context.unifiedRecentItems.filter(item => item.kind === 'event');
+const rendered = context => events(context).map(item => item.text).join('\n');
+
+test('each of five roles reads both group timelines by stable role ID; outsider excluded', () => {
+    for (const id of ids) {
+        const timeline = loadNativeTimeline(id);
+        assert.ok(timeline.some(e => e.groupSessionId === 'group-a'));
+        assert.ok(timeline.some(e => e.groupSessionId === 'group-b'));
+        assert.ok(!timeline.some(e => e.content.includes('outsider fact') || e.content.includes('retracted fact')));
+    }
+    assert.ok(!loadNativeTimeline('outsider').some(e => e.groupSessionId === 'group-a'));
+});
+test('group B remembers A once, and current B history is not duplicated; reverse direction works', () => {
+    const b = groupContext('group-b');
+    assert.equal(events(b).filter(e => e.text.includes('shared A fact')).length, 1);
+    assert.equal(events(b).filter(e => e.text.includes('shared B fact')).length, 0);
+    assert.equal(b.truncatedHistory.length, 1);
+    assert.match(rendered(groupContext('group-a')), /shared B fact/);
+});
+test('group prompt distinguishes the two private conversations, even with identical message IDs', () => {
+    const text = rendered(groupContext('group-b'));
+    assert.match(text, /仅以下角色知晓此记忆：A；[^\n]+\n[^\n]*private A fact/);
+    assert.match(text, /仅以下角色知晓此记忆：B；[^\n]+\n[^\n]*private B fact/);
+    assert.doesNotMatch(text, /outsider fact|retracted fact/);
+});
+test('single-role context reads group memories without other role private chat', () => {
+    const a = prepareShortTermContext('a', 'chat', { history: messages['private-a'] });
+    assert.match(rendered(a), /shared A fact/);
+    assert.match(rendered(a), /shared B fact/);
+    assert.doesNotMatch(rendered(a), /private B fact|outsider fact/);
+});
+test('offline group memories use the group switch and tag, independent of private conversations', () => {
+    const timeline = loadNativeTimeline('a');
+    const groupDisabled = filterTimelineByAllowedSources(timeline, { group_chat: false });
+    assert.ok(!groupDisabled.some(e => e.groupSessionId));
+    assert.ok(groupDisabled.some(e => e.content.includes('offline private A')));
+    const directDisabled = filterTimelineByAllowedSources(timeline, { chat: false });
+    assert.ok(directDisabled.some(e => e.content.includes('offline shared fact')));
+    assert.ok(!directDisabled.some(e => e.content.includes('offline private A')));
+    const offline = events(groupContext('group-b')).find(e => e.text.includes('offline shared fact'));
+    assert.equal(offline.sourceTag, 'recent_group_chat');
+});
+test('different visibility variants of a shared event never overwrite one another', () => {
+    const base = { id: 'post', sourceApp: 'moments', timestamp: at(1), content: 'common text' };
+    const result = mergeRoleMemoryEntries([
+        { characterId: 'a', entries: [{ ...base, content: 'private comment visible' }] },
+        { characterId: 'b', entries: [base] },
+        { characterId: 'c', entries: [base] },
+    ], id => id.toUpperCase());
+    assert.equal(result.length, 2);
+    assert.deepEqual(result.find(e => e.originalContent === 'common text').knownByCharacterIds, ['b', 'c']);
+    assert.deepEqual(result.find(e => e.originalContent === 'private comment visible').knownByCharacterIds, ['a']);
+    assert.equal(base.content, 'common text');
+});
+test('scope annotation does not pollute the keyword activation text', () => {
+    const context = groupContext('group-b');
+    assert.match(context.wbActivationContext, /private A fact/);
+    assert.doesNotMatch(context.wbActivationContext, /仅以下角色知晓/);
+});
