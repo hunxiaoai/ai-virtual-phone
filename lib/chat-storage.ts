@@ -1,3 +1,4 @@
+import { readThoughtSnapshot, type ThoughtSnapshot } from "./thought-schemes";
 // lib/chat-storage.ts
 
 import {
@@ -2258,4 +2259,26 @@ export function getLatestCharacterStateValues(
         });
 
     return candidates[0]?.stateValues || [];
+}
+
+// The same world/participant boundary as native state values, with an additional
+// owner and scheme check. No other role's private panel becomes state history.
+export function getLatestCharacterThoughtSnapshot(characterId: string, schemeId: string): ThoughtSnapshot | undefined {
+    if (!characterId || !schemeId) return undefined;
+    const sessionsById = new Map(loadChatSessions().map(session => [session.id, session]));
+    const worldIndex = buildCharacterWorldIndex(loadCharacterWorldGroups());
+    const candidates = _loadAllMessages()
+        .filter(msg => {
+            if (msg.role !== "assistant" || !msg.statusPanel) return false;
+            const source = sessionsById.get(msg.sessionId);
+            if (!source) return false;
+            if (source.isGroup && !canRoleKnowGroupEvent(source, msg, characterId, worldIndex)) return false;
+            return (msg.senderCharacterId || (!source.isGroup ? source.contactId : null)) === characterId;
+        })
+        .sort((a, b) => getMessageTimeValue(b) - getMessageTimeValue(a) || b.id.localeCompare(a.id));
+    for (const msg of candidates) {
+        const snapshot = readThoughtSnapshot(msg.statusPanel);
+        if (snapshot?.ownerId === characterId && snapshot.schemeId === schemeId) return snapshot;
+    }
+    return undefined;
 }

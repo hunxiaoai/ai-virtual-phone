@@ -1,6 +1,8 @@
 "use client";
 
 import { useState, useEffect, useContext, type CSSProperties } from "react";
+import { loadThoughtSchemes } from "@/lib/thought-scheme-storage";
+import { NATIVE_THOUGHT_SCHEME_ID, type ThoughtScheme } from "@/lib/thought-schemes";
 import { CharacterVoiceSettings } from "./character-voice-settings";
 import { setCharacterVoiceOverride } from "@/lib/character-voice";
 import {
@@ -109,6 +111,8 @@ const canBindRegexInApp = (appId: string | null | undefined): boolean => (
 export function BindingManager({ initialCharacterId, embedded = false }: { initialCharacterId?: string; embedded?: boolean } = {}) {
     const { setSubpageTitle, setOverrideBack } = useContext(SettingsContext);
 
+    const [thoughtSchemes, setThoughtSchemes] = useState<ThoughtScheme[] | null>(null);
+    const [thoughtLoadError, setThoughtLoadError] = useState(false);
     const [config, setConfig] = useState<BindingConfig>({ globalDefaults: {}, characterBindings: [] });
     const [characters, setCharacters] = useState<Character[]>([]);
     const [apiConfigs, setApiConfigs] = useState<ApiConfig[]>([]);
@@ -156,6 +160,16 @@ export function BindingManager({ initialCharacterId, embedded = false }: { initi
         window.addEventListener(CUSTOM_APPS_UPDATED_EVENT, handler);
         return () => window.removeEventListener(CUSTOM_APPS_UPDATED_EVENT, handler);
     }, []);
+
+    useEffect(() => {
+        if (level !== "character") return;
+        let cancelled = false;
+        setThoughtLoadError(false);
+        loadThoughtSchemes().then(({ schemes }) => {
+            if (!cancelled) setThoughtSchemes(schemes);
+        }).catch(() => { if (!cancelled) { setThoughtSchemes(null); setThoughtLoadError(true); } });
+        return () => { cancelled = true; };
+    }, [level, selectedCharId]);
 
     const getCustomAppByBindingId = (appId: string | null | undefined): InstalledCustomApp | null => {
         if (!appId?.startsWith(CUSTOM_APP_BINDING_PREFIX)) return null;
@@ -382,6 +396,7 @@ export function BindingManager({ initialCharacterId, embedded = false }: { initi
             binding.defaults.apiConfigId ||
             binding.defaults.voiceConfigId ||
             Object.keys(binding.voiceOverrides ?? {}).length > 0 ||
+            !!binding.thoughtSchemeId ||
             binding.defaults.presetId ||
             binding.defaults.userIdentityId ||
             (binding.defaults.worldBookIds && binding.defaults.worldBookIds.length > 0) ||
@@ -1025,6 +1040,27 @@ export function BindingManager({ initialCharacterId, embedded = false }: { initi
                             persist(setCharacterBinding(config, setCharacterVoiceOverride(binding, voiceConfigId, voiceId)));
                         }}
                     />
+
+                    <section className="flex flex-col gap-3">
+                        <p className="settings-menu-section-title">角色心声</p>
+                        <div className="g-card p-4 flex flex-col gap-2">
+                            <label htmlFor="character-thought-scheme" className="text-sm font-medium">心声方案</label>
+                            <select id="character-thought-scheme" className="w-full rounded-xl bg-[var(--c-input)] p-3 text-sm text-[var(--c-text)]"
+                                disabled={!isLoaded || !thoughtSchemes}
+                                value={getCharacterBinding(config, selectedCharId).thoughtSchemeId || NATIVE_THOUGHT_SCHEME_ID}
+                                onChange={e => {
+                                    const latest = loadBindingConfig();
+                                    const binding = getCharacterBinding(latest, selectedCharId);
+                                    persist(setCharacterBinding(latest, { ...binding, thoughtSchemeId: e.target.value === NATIVE_THOUGHT_SCHEME_ID ? undefined : e.target.value }));
+                                }}>
+                                <option value={NATIVE_THOUGHT_SCHEME_ID}>原生默认</option>
+                                {thoughtSchemes?.map(s => <option key={s.id} value={s.id} disabled={!s.enabled}>{s.name}{!s.enabled ? "（已停用）" : ""}</option>)}
+                                {getCharacterBinding(config, selectedCharId).thoughtSchemeId && !thoughtSchemes?.some(s => s.id === getCharacterBinding(config, selectedCharId).thoughtSchemeId) &&
+                                    <option value={getCharacterBinding(config, selectedCharId).thoughtSchemeId} disabled>方案不可用（使用原生）</option>}
+                            </select>
+                            <p className="text-xs text-[var(--c-icon)]">{thoughtLoadError ? "方案库读取失败，请重新进入。" : "仅影响该角色之后的线上心声；会话关闭状态栏或使用自定义 HTML 状态栏时，以会话设置为准。方案停用或删除时回退原生。"}</p>
+                        </div>
+                    </section>
 
                     <section className="flex flex-col gap-3">
                         <p className="settings-menu-section-title">App Bindings</p>

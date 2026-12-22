@@ -13,6 +13,7 @@ import { GeneratedImageErrorDialog } from "./generated-image-error-dialog";
 import { PhotoInputModal, TextPhotoModal, VoiceRecordModal, RedPacketModal, LocationInputModal, SystemInstructionModal } from "./rich-input-modals";
 import { EmojiPanel, StickerPanel } from "./emoji-panel";
 import { StickerSearchSuggest } from "./sticker-search-suggest";
+import { readThoughtSnapshot } from "@/lib/thought-schemes";
 import { StateValuesPanel } from "./state-values-panel";
 import { generateChatCompletion, generateOfflineChatCompletion, flattenCompletionResult, ChatEngineError } from "@/lib/chat-engine";
 import { formatOfflineTurnXml as formatOfflineTurnXmlShared, buildOfflinePromptHistory as buildOfflinePromptHistoryShared } from "@/lib/offline-prompt-builder";
@@ -5162,7 +5163,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                 const sourceId = base.id;
                 const id = index < batch.length ? sourceId : `${batch[0].id}__display_${index}`;
                 const isMetaSlot = index === displayMetaIdx;
-                const statusPanelHere = isMetaSlot ? (parsed.statusPanel || storedMeta?.statusPanel) : undefined;
+                const statusPanelHere = isMetaSlot ? (readThoughtSnapshot(storedMeta?.statusPanel) ? storedMeta?.statusPanel : parsed.statusPanel || storedMeta?.statusPanel) : undefined;
                 // 面板从 storedMeta 挪到了别的槽位，戳要跟着面板走：光靠 ...base 展开会取到
                 // 槽位那条消息的戳（多半是空的），投影后状态栏就退回原生渲染了。
                 const statusRegionModeHere = isMetaSlot && statusPanelHere
@@ -5845,6 +5846,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                     const isVisualMedia = isChatVisualMedia(renderMsg);
                     const hiddenEmpty = isHiddenChatFlowMessage(renderMsg, bubbleDisplayContent);
                     const hasFoldedPanel = !!(renderMsg.statusPanel || renderMsg.innerMonologue);
+                    const customThought = hasFoldedPanel ? readThoughtSnapshot(renderMsg.statusPanel) : undefined;
                     // 内心卡片只展示本轮实际输出的状态值；旧数据没有 freshStateValues 时回退到合并快照
                     const cardStateValues = msg.freshStateValues ?? msg.stateValues;
                     const isSilentThought = !visibleContent && !renderMsg.mediaType && hasFoldedPanel && msg.role !== "user";
@@ -6110,6 +6112,28 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                                             <button type="button" className="chat-thought-close" onClick={() => setExpandedThinkingId(null)} aria-label="关闭心声"><X size={18} strokeWidth={1.8} /></button>
                                         </div>
                                         <div className="chat-thought-popover-body">
+                                            {customThought ? (
+                                                <div className="chat-custom-thought flex flex-col gap-3" data-ui="thought-snapshot">
+                                                    {customThought.fields.map(field => (
+                                                        <div key={field.id} className="chat-custom-thought-field min-w-0" data-thought-field={field.id} data-thought-kind={field.kind}>
+                                                            {field.kind === "bar" && typeof field.value === "number" ? (
+                                                                <div className="flex items-center gap-2 text-sm">
+                                                                    <span className="shrink-0 max-w-[40%] break-words">{field.name}</span>
+                                                                    <div className="flex-1 min-w-0 rounded-full bg-[var(--c-input)] h-2 overflow-hidden" role="progressbar" aria-label={field.name} aria-valuemin={field.min} aria-valuemax={field.max} aria-valuenow={field.value}>
+                                                                        <div className="h-full rounded-full" style={{ backgroundColor: field.color, width: `${100 * (field.value - field.min) / (field.max - field.min)}%` }} />
+                                                                    </div>
+                                                                    <span className="tabular-nums">{field.value}</span>
+                                                                </div>
+                                                            ) : (
+                                                                <>
+                                                                    <div className="text-xs opacity-70 mb-1">{field.name}</div>
+                                                                    <div className={field.kind === "tag" ? "inline-block rounded-full px-2 py-1 text-sm break-words max-w-full" : "whitespace-pre-wrap break-words text-sm"} style={field.kind === "tag" ? { backgroundColor: field.color + "33" } : undefined}>{field.value}</div>
+                                                                </>
+                                                            )}
+                                                        </div>
+                                                    ))}
+                                                </div>
+                                            ) : <>
                                             {(renderMsg.statusPanel || (!renderMsg.innerMonologue && cardStateValues && cardStateValues.length > 0)) && (
                                                 <div className="chat-status-bare">
                                                     {!renderMsg.innerMonologue && cardStateValues && cardStateValues.length > 0 && <StateValuesPanel stateValues={cardStateValues} />}
@@ -6128,6 +6152,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                                                     </div>
                                                 </div>
                                             )}
+                                            </>}
                                         </div>
                                     </div>
                                 </div>,

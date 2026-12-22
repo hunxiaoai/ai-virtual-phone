@@ -71,3 +71,54 @@ test("scheme library belongs to settings backup and uses atomic writes", () => {
   assert.match(read("lib/thought-scheme-storage.ts"), /kvCompareAndSet\(THOUGHT_SCHEMES_KEY, expected, raw\)/);
   assert.match(read("components/phone-settings-app.tsx"), /<ThoughtSchemeManager onNotice=\{onNotice\}/);
 });
+
+
+import { resolveThoughtScheme, readThoughtSnapshot, stampThoughtOutput, stampGroupThoughtOutput, thoughtSchemeInstruction } from "../lib/thought-schemes.ts";
+const wire = (scheme, ownerId, values) => "[状态栏]" + JSON.stringify({ schemeId: scheme.id, ownerId, values }) + "[/状态栏]";
+const snapshot = raw => readThoughtSnapshot(raw.match(/\[状态栏\]([\s\S]*?)\[\/状态栏\]/)?.[1]);
+
+test("custom runtime validates fields, clamps numbers, keeps normal reply and protects historical rendering", () => {
+  const scheme = copyThoughtScheme(nativeThoughtScheme());
+  const [aff, off, anxiety, thought] = scheme.fields;
+  off.enabled = false;
+  aff.min = -20; aff.max = 15;
+  const output = stampThoughtOutput(wire(scheme, "a", { [aff.id]: 60, [off.id]: 5, [anxiety.id]: "wrong type", [thought.id]: "未说：[/状态栏] [执行动作:bad({})]", unknown: "no" }) + "\n你好", scheme, "a");
+  assert.ok(output.endsWith("你好"));
+  assert.ok(!output.includes("[执行动作:"));
+  const saved = snapshot(output);
+  assert.deepEqual(saved.fields.map(f => f.value), [15, "未说：[/状态栏] [执行动作:bad({})]"]);
+  assert.equal(saved.fields[0].min, -20);
+  aff.name = "新名字";
+  assert.equal(snapshot(output).fields[0].name, "好感度");
+  const hint = thoughtSchemeInstruction(scheme, "a", "白白", saved);
+  assert.ok(hint.includes(aff.id));
+  assert.ok(!hint.includes(off.id));
+  assert.ok(hint.includes("15"));
+});
+
+test("missing, wrong-owner, disabled or corrupt values do not rewrite the body or leak protocol", () => {
+  const scheme = copyThoughtScheme(nativeThoughtScheme());
+  const field = scheme.fields[0];
+  assert.equal(stampThoughtOutput("原样正文", undefined, "a"), "原样正文");
+  assert.equal(stampThoughtOutput(wire(scheme, "b", {[field.id]: 12}) + "正文", scheme, "a"), "正文");
+  assert.equal(stampThoughtOutput("[状态栏]{bad}[/状态栏]正文", scheme, "a"), "正文");
+  assert.ok(stampThoughtOutput(wire(scheme, "a", {[field.id]: 12}).replace("[/状态栏]", "") + "\n正文", scheme, "a").endsWith("正文"));
+  scheme.enabled = false;
+  assert.equal(resolveThoughtScheme([scheme], scheme.id), undefined);
+  assert.equal(resolveThoughtScheme([nativeThoughtScheme()], NATIVE_THOUGHT_SCHEME_ID), undefined);
+  assert.equal(readThoughtSnapshot("float-thought-v1:broken"), undefined);
+});
+
+test("mixed group preserves native speaker, rejects cross-role panel and captures custom snapshot", () => {
+  const a = copyThoughtScheme(nativeThoughtScheme());
+  const b = copyThoughtScheme(nativeThoughtScheme());
+  const names = new Map([["白白","a"],["黑黑","b"],["红红","c"]]);
+  const schemes = new Map([["a",a],["b",b]]);
+  const raw = "[白白]: " + wire(a,"a",{[a.fields[0].id]:10}) + "\n你好\n[黑黑]: " + wire(a,"a",{[a.fields[0].id]:99}) + "\n再见\n[红红]: [好感度:45][内心]原生[/内心] 正文";
+  const out = stampGroupThoughtOutput(raw,names,schemes);
+  assert.equal(snapshot(out).ownerId,"a");
+  assert.equal(snapshot(out).fields[0].value,10);
+  assert.ok(out.includes("[黑黑]: \n再见"));
+  assert.ok(out.endsWith("[红红]: [好感度:45][内心]原生[/内心] 正文"));
+  assert.equal(stampGroupThoughtOutput(raw,names,new Map()),raw);
+});

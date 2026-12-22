@@ -300,6 +300,8 @@ export type CharacterBinding = {
     characterId: string;
     /** Independent voice IDs keyed by VoiceApiConfig.id; no API credentials are duplicated. */
     voiceOverrides?: Record<string, string>;
+    /** Character-level selection; absent means the unchanged native panel. */
+    thoughtSchemeId?: string;
     defaults: BindingSlot;
     appOverrides: Partial<Record<string, BindingSlot>>;
 };

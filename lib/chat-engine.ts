@@ -1,3 +1,5 @@
+import { loadThoughtSchemes } from "./thought-scheme-storage";
+import { resolveThoughtScheme, thoughtSchemeInstruction, latestThoughtSnapshot, stampThoughtOutput, type ThoughtScheme } from "./thought-schemes";
 // lib/chat-engine.ts
 
 import { createSseJsonParser } from "./sse-json";
@@ -17,6 +19,7 @@ import {
     loadChatSessions,
     saveChatSessions,
     getLatestCharacterStateValues,
+    getLatestCharacterThoughtSnapshot,
     normalizeVisionImagePromptLimit,
     createResponseBatchId,
     createToolExecutionId,
@@ -362,6 +365,7 @@ type ChatPromptBuildOptions = {
     activateAllWorldBooks?: boolean;
     toolsAllowed?: boolean;
     forceEnableTools?: boolean;
+    useCharacterThoughtScheme?: boolean;
 };
 
 function matchesPromptProfileRef(prompt: { identifier: string; name?: string }, refs: Set<string>): boolean {
@@ -1820,6 +1824,7 @@ export async function buildChatPromptMessages(
     regexes: RegexConfig[];
     userIdentity: ReturnType<typeof resolveUserIdentity>;
     toolsEnabled: boolean;
+    thoughtScheme?: ThoughtScheme;
 }> {
     const chars = loadCharacters();
     const character = chars.find(c => c.id === session.contactId);
@@ -1931,6 +1936,17 @@ export async function buildChatPromptMessages(
         : "";
     // 状态区宏：按会话配置解析（native=原文/off=空/custom=契约）；群聊条目不含宏，不受影响
     const statusRegionCfg = getStatusRegionConfig(session.id);
+    const thoughtSchemeId = bindings.characterBindings.find(b => b.characterId === character.id)?.thoughtSchemeId;
+    let thoughtScheme: ThoughtScheme | undefined;
+    if (options?.useCharacterThoughtScheme && thoughtSchemeId && resolvedAppId === "chat" && !isOfflineMode && !promptProfile && statusRegionCfg.mode === "native"
+        && !effectiveAppTags?.some(tag => ["offline", "voice", "video", "voice_call", "video_call"].includes(tag))) {
+        try { thoughtScheme = resolveThoughtScheme((await loadThoughtSchemes()).schemes, thoughtSchemeId); }
+        catch (error) { console.warn("[Thought] Scheme unavailable; using native panel.", error); }
+    }
+    const thoughtInstruction = thoughtScheme
+        ? thoughtSchemeInstruction(thoughtScheme, character.id, character.name, getLatestCharacterThoughtSnapshot(character.id, thoughtScheme.id) ?? latestThoughtSnapshot(history, session.id, character.id, thoughtScheme.id))
+        : undefined;
+
     const offlineBilingualInstruction = !session.isGroup
         ? buildOfflineBilingualInstruction(
             session.bilingualTranslationEnabled !== false,
@@ -1974,10 +1990,10 @@ export async function buildChatPromptMessages(
         tools: toolsPrompt,
         customAppRichMediaDirectives,
         chatBilingualInstruction,
-        statusRegionSection: resolveStatusRegionSection(statusRegionCfg),
-        statusRegionExampleLine: resolveStatusRegionExampleLine(statusRegionCfg),
-        statusRegionComposition: resolveStatusRegionComposition(statusRegionCfg),
-        statusRegionFullExample: resolveStatusRegionFullExample(statusRegionCfg),
+        statusRegionSection: thoughtInstruction ? "状态区遵循末尾的角色专属心声协议。" : resolveStatusRegionSection(statusRegionCfg),
+        statusRegionExampleLine: thoughtScheme ? "如需静默，勿输出聊天正文；心声遵循角色专属方案。" : resolveStatusRegionExampleLine(statusRegionCfg),
+        statusRegionComposition: thoughtScheme ? "【输出构成】专属心声（按启用栏目）和正常聊天正文、富媒体动作（可选）。" : resolveStatusRegionComposition(statusRegionCfg),
+        statusRegionFullExample: thoughtScheme ? "" : resolveStatusRegionFullExample(statusRegionCfg),
         offlineBilingualInstruction,
         offlineSummaryTag: preset?.story_summary_tag?.trim() || "summary",
         nativeToolHistory: usesNativeActions,
@@ -1993,12 +2009,13 @@ export async function buildChatPromptMessages(
             content: "本次自定义 APP AI 任务只输出严格 JSON。不要输出 Markdown 代码块、解释文字或聊天富媒体指令。",
         });
     }
+    if (thoughtInstruction) llmMessages.push({ role: "system", content: "【角色心声输出协议（仅替换原状态区规则）】\n" + thoughtInstruction });
     appendEmptyGenerateGuardMessage(llmMessages, config, historyForPrompt);
 
     if (effectiveAppTags?.includes("offline")) {
         appendOfflineSummaryInstruction(llmMessages, preset?.story_summary_tag?.trim() || "summary", session);
     }
-    return { llmMessages, character, config, preset, regexes, userIdentity, toolsEnabled };
+    return { llmMessages, character, config, preset, regexes, userIdentity, toolsEnabled, thoughtScheme };
 }
 
 export type ChatCompletionCallbacks = {
@@ -2153,6 +2170,7 @@ async function generateNativeChatCompletion(
         options?: ChatPromptBuildOptions & { signal?: AbortSignal };
         callbacks?: ChatCompletionCallbacks;
         bailoutRef: ReplyBailoutRef;
+        thoughtScheme?: ThoughtScheme;
     },
 ): Promise<ChatCompletionResult> {
     const { session, llmMessages, character, config, preset, regexes, userIdentity, options, callbacks, bailoutRef } = params;
@@ -2241,7 +2259,7 @@ async function generateNativeChatCompletion(
             displayContent = stripOnlineThinkingTag(displayContent, onlineThinkingTag);
         }
         // 剔除预设配置的文本片段（<思考结束> 等残留标签）
-        displayContent = stripPresetTexts(displayContent, preset);
+        displayContent = stampThoughtOutput(stripPresetTexts(displayContent, preset), params.thoughtScheme, character.id);
 
         const { cleanText: afterActionStrip, actions } = parseActionTags(displayContent);
         if (actions.length > 0) {
@@ -2327,7 +2345,7 @@ async function generateNativeChatCompletion(
                             style: "native",
                             resultMarker,
                             imageMarker,
-                            request: buildProviderRequest(config, preset, snapshotMessages),
+                            request: buildProviderRequest(config, preset, params.thoughtScheme ? [...snapshotMessages, { role: "system" as const, content: "云端续跑：不输出专属心声或状态栏 JSON，只输出正常正文。" }] : snapshotMessages),
                             session,
                             character,
                             userName: userIdentity?.name,
@@ -2559,7 +2577,7 @@ async function generateChatCompletionCore(
     callbacks: ChatCompletionCallbacks | undefined,
     bailoutRef: ReplyBailoutRef,
 ): Promise<ChatCompletionResult> {
-    const { llmMessages, character, config, preset, regexes, userIdentity, toolsEnabled } = await buildChatPromptMessages(session, history, options);
+    const { llmMessages, character, config, preset, regexes, userIdentity, toolsEnabled, thoughtScheme } = await buildChatPromptMessages(session, history, { ...options, useCharacterThoughtScheme: true });
     const requestAppTags = mergeAppTags(options?.appTags, options?.promptProfile?.appTags, options?.appId ?? "chat");
 
     // 追问有自己的排期时兜底（followup:key），这里只为普通回复生成挂单。
@@ -2585,7 +2603,8 @@ async function generateChatCompletionCore(
         // 900KB 上限（app/api/push/jobs/route.ts），一撞就是整条兜底挂不上、
         // 静默丢掉离线回复——为了第二轮续跑赔掉第一轮，不划算。冷场重连与定时
         // 唤醒是低频任务，那两条照常挂续跑。
-        const bailoutMessages = [...llmMessages];
+        const bailoutMessages: LLMMessage[] = [...llmMessages];
+        if (thoughtScheme) bailoutMessages.push({ role: "system", content: "本次为云端后台接管回复，取消专属心声协议，不输出状态栏 JSON；仅按正常聊天格式输出正文和可选原生状态值、内心。" });
         // 这条路径不挂续跑（见上），所以也不能向角色承诺第二轮
         maybeAppendShortcutCapability(bailoutMessages, { continuationAvailable: false });
         void import("./push-bailout-client").then(async mod => {
@@ -2618,6 +2637,7 @@ async function generateChatCompletionCore(
             options,
             callbacks,
             bailoutRef,
+            thoughtScheme,
         });
     }
 
@@ -2685,7 +2705,7 @@ async function generateChatCompletionCore(
             filteredOutput = stripOnlineThinkingTag(filteredOutput, onlineThinking.tag);
         }
         // 剔除预设配置的文本片段（<思考结束> 等残留标签），不进入消息/提示词
-        filteredOutput = stripPresetTexts(filteredOutput, preset);
+        filteredOutput = stampThoughtOutput(stripPresetTexts(filteredOutput, preset), thoughtScheme, character.id);
 
         // Parse actions (朋友圈 etc) — strip from display text but keep tool tags
         const { cleanText: afterActionStrip, actions } = parseActionTags(filteredOutput);
@@ -2796,7 +2816,7 @@ async function generateChatCompletionCore(
                             style: "text",
                             resultMarker,
                             imageMarker,
-                            request: buildProviderRequest(config, preset, toLlmRequestMessages(snapshotMessages)),
+                            request: buildProviderRequest(config, preset, toLlmRequestMessages(thoughtScheme ? [...snapshotMessages, { role: "system" as const, content: "云端续跑：不输出专属心声或状态栏 JSON，只输出正常正文。" }] : snapshotMessages)),
                             session,
                             character,
                             userName: userIdentity?.name,
@@ -2897,7 +2917,7 @@ async function generateChatCompletionCore(
                         finalOutput = stripOnlineThinkingTag(finalOutput, onlineThinking.tag);
                     }
                     // 剔除预设配置的文本片段（<思考结束> 等残留标签）
-                    finalOutput = stripPresetTexts(finalOutput, preset);
+                    finalOutput = stampThoughtOutput(stripPresetTexts(finalOutput, preset), thoughtScheme, character.id);
                     await callbacks?.onTextPart?.(finalOutput);
                     parts.push({ text: finalOutput });
                     if (bailoutRef.shortcutHandles.length > 0) bailoutRef.shortcutCompleted = true;
@@ -2981,7 +3001,7 @@ export async function previewPromptPayload(
     }
 
     // Use the SAME shared builder as generateChatCompletion
-    const { llmMessages, character, config, preset } = await buildChatPromptMessages(session, effectiveHistory, options);
+    const { llmMessages, character, config, preset } = await buildChatPromptMessages(session, effectiveHistory, { ...options, useCharacterThoughtScheme: true });
 
     const apiMessages = previewMessagesForApi(config, preset, llmMessages);
 
@@ -3042,7 +3062,7 @@ export async function previewPromptRequestSnapshot(
         effectiveHistory = annotated;
     }
 
-    const { llmMessages, character, config, preset, userIdentity, toolsEnabled } = await buildChatPromptMessages(session, effectiveHistory, options);
+    const { llmMessages, character, config, preset, userIdentity, toolsEnabled } = await buildChatPromptMessages(session, effectiveHistory, { ...options, useCharacterThoughtScheme: true });
     const requestMessages = toLlmRequestMessages(llmMessages);
     const enabledTools = toolsEnabled ? getEnabledTools(options?.appId ?? "chat") : [];
     const meta = { characterName: character.name, userName: userIdentity?.name };

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import { copyThoughtScheme, nativeThoughtScheme, stampThoughtOutput } from '../lib/thought-schemes.ts';
 import { canRoleKnowGroupEvent, groupMemoryParticipantsAtEvent } from '../lib/role-memory-scope.ts';
 
 const at = '2026-01-01T12:00:00.000Z';
@@ -40,7 +41,7 @@ export const dbPutContacts=()=>{}, dbDeleteSession=()=>{}, dbReplaceContacts=()=
     'llm-prompt-assembler': 'export const formatChatTimestamp=t=>t;',
     'chat-session-remove': 'export const removeChatSessionCompletely=id=>{};',
 };
-const real = new Set(['chat-storage','chat-offline-storage','offline-prompt-builder','chat-session-merge','role-memory-scope']);
+const real = new Set(['chat-storage','chat-offline-storage','offline-prompt-builder','chat-session-merge','role-memory-scope','thought-schemes']);
 const hooks = registerHooks({
     resolve(specifier, context, next) {
         if ([...real].some(name=>context.parentURL?.endsWith('/lib/'+name+'.ts')) && specifier.startsWith('./')) {
@@ -322,4 +323,22 @@ test('world separation preserves old mixed records but blocks new mixed groups a
         assert.ok(offline.loadChatOfflineProjectionEntries('b').some(e=>e.id.endsWith(fresh.id)));
         assert.ok(!offline.loadChatOfflineProjectionEntries('c').some(e=>e.id.endsWith(fresh.id)));
     }finally{delete f.worlds;}
+});
+
+test('custom thought snapshots follow the exact role and scheme across allowed groups only',()=>{
+    const scheme=copyThoughtScheme(nativeThoughtScheme(),"独立心声");
+    const field=scheme.fields[0];
+    const wire=(owner,value)=>stampThoughtOutput('[状态栏]'+JSON.stringify({ownerId:owner,schemeId:scheme.id,values:{[field.id]:value}})+'[/状态栏]正文',scheme,owner).match(/\[状态栏\]([\s\S]*?)\[\/状态栏\]/)[1];
+    const safe=chat.createGroupSession("thought allowed",["a","b"]);
+    const mixed=chat.createGroupSession("thought mixed",["a","c"]);
+    push(safe.id,"角色 A",{role:"assistant",senderCharacterId:"a",statusPanel:wire("a",33),createdAt:"2026-12-20T12:00:00Z"});
+    push(safe.id,"角色 B",{role:"assistant",senderCharacterId:"b",statusPanel:wire("b",65),createdAt:"2026-12-20T13:00:00Z"});
+    push(mixed.id,"跨世界 A",{role:"assistant",senderCharacterId:"a",statusPanel:wire("a",99),createdAt:"2026-12-21T12:00:00Z"});
+    f.worlds=[{id:"moon",memberIds:["a","b"]},{id:"he",memberIds:["c"]}];
+    try {
+        assert.equal(chat.getLatestCharacterThoughtSnapshot("a",scheme.id)?.fields[0].value,33);
+        assert.equal(chat.getLatestCharacterThoughtSnapshot("b",scheme.id)?.fields[0].value,65);
+        assert.equal(chat.getLatestCharacterThoughtSnapshot("c",scheme.id),undefined);
+        assert.equal(chat.getLatestCharacterThoughtSnapshot("a","other-scheme"),undefined);
+    } finally {delete f.worlds;}
 });

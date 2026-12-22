@@ -1,9 +1,11 @@
+import { loadThoughtSchemes } from "./thought-scheme-storage";
+import { resolveThoughtScheme, thoughtSchemeInstruction, latestThoughtSnapshot, stampGroupThoughtOutput, type ThoughtScheme } from "./thought-schemes";
 // lib/group-chat-engine.ts
 // Group chat engine: single API call for all characters.
 
 import { loadCharacterWorldGroups } from "./character-world-storage";
 import { buildCharacterWorldIndex, getRosterWorldId, canGroupEventCrossWorldBoundary } from "./role-memory-scope";
-import { ChatSession, ChatMessage, loadChatAppSettings, createResponseBatchId, createResponseRoundId, createToolExecutionId, loadChatSessions, getLatestCharacterStateValues, isSessionStreamingEnabled } from "./chat-storage";
+import { ChatSession, ChatMessage, loadChatAppSettings, createResponseBatchId, createResponseRoundId, createToolExecutionId, loadChatSessions, getLatestCharacterStateValues, getLatestCharacterThoughtSnapshot, isSessionStreamingEnabled } from "./chat-storage";
 import { extractTextToolDirectiveText } from "./text-tool-protocol";
 import type { ApiConfig, PresetConfig, RegexConfig } from "./settings-types";
 import { loadCharacters } from "./character-storage";
@@ -290,13 +292,14 @@ export type GroupChatPromptBuildOptions = {
     offlineDirectorInstruction?: string;
     promptProfile?: CustomAppPromptProfile | null;
     apiConfigId?: string;
+    useCharacterThoughtScheme?: boolean;
 };
 
 async function buildGroupChatPromptMessages(
     session: ChatSession,
     history: ChatMessage[],
     options?: GroupChatPromptBuildOptions,
-): Promise<{ llmMessages: LLMMessage[]; config: ApiConfig; preset: PresetConfig | null; regexes: RegexConfig[]; nameToId: Map<string, string>; memberNames: string[]; enabledTools: import("./tool-storage").EnabledTool[]; userName: string; appTags: string[] }> {
+): Promise<{ llmMessages: LLMMessage[]; config: ApiConfig; preset: PresetConfig | null; regexes: RegexConfig[]; nameToId: Map<string, string>; memberNames: string[]; enabledTools: import("./tool-storage").EnabledTool[]; userName: string; appTags: string[]; thoughtSchemes: Map<string, ThoughtScheme> }> {
     const chars = loadCharacters();
     const charMap = new Map(chars.map(c => [c.id, c]));
     const participantIds = session.participantIds || [];
@@ -455,6 +458,25 @@ async function buildGroupChatPromptMessages(
     // 状态区（自定义状态栏）：群聊与单聊同一套配置，按会话存；群聊变体的 native 原文
     // 与单聊不同，custom 挡还会补一条"每个发言角色各出一份"的群规则。
     const statusRegionCfg = getStatusRegionConfig(session.id);
+    const thoughtSchemes = new Map<string, ThoughtScheme>();
+    if (options?.useCharacterThoughtScheme && statusRegionCfg.mode === "native" && !isOfflineMode && !promptProfile && activeAppTags.includes("group_chat")
+        && !activeAppTags.some(tag => ["voice", "video", "voice_call", "video_call"].includes(tag))) {
+        const selected = bindings.characterBindings.filter(b => participantIds.includes(b.characterId) && b.thoughtSchemeId);
+        if (selected.length) {
+            try {
+                const { schemes } = await loadThoughtSchemes();
+                for (const binding of selected) {
+                    const scheme = resolveThoughtScheme(schemes, binding.thoughtSchemeId);
+                    if (scheme) thoughtSchemes.set(binding.characterId, scheme);
+                }
+            } catch (error) { console.warn("[Thought] Scheme unavailable; using native panel.", error); }
+        }
+    }
+    const thoughtInstructions = members.flatMap(({ character }) => {
+        const scheme = thoughtSchemes.get(character.id);
+        return scheme ? [thoughtSchemeInstruction(scheme, character.id, character.name, getLatestCharacterThoughtSnapshot(character.id, scheme.id) ?? latestThoughtSnapshot(history, session.id, character.id, scheme.id))] : [];
+    });
+
     const chatBilingualInstruction = buildChatBilingualInstruction(
         session.bilingualTranslationEnabled !== false,
         "group",
@@ -518,13 +540,17 @@ async function buildGroupChatPromptMessages(
             content: "本次自定义 APP AI 任务只输出严格 JSON。不要输出 Markdown 代码块、解释文字或聊天富媒体指令。",
         });
     }
+    if (thoughtInstructions.length) llmMessages.push({
+        role: "system",
+        content: ["【角色专属心声协议：仅替换下列角色的原生状态区规则】", "各发言者在自己的 [角色名]: 块内、正文前输出一次自己的心声。没有专属方案的角色继续遵循原预设的原生格式；不要混用角色、栏目或方案；不发言者不输出。下列角色的专属格式优先于之前的原生示例。", ...thoughtInstructions].join("\n\n"),
+    });
     appendEmptyGenerateGuardMessage(llmMessages, config, history);
 
     if (isOfflineMode) {
         appendOfflineSummaryInstruction(llmMessages, preset?.story_summary_tag?.trim() || "summary", session);
         appendOfflineDirectorInstruction(llmMessages, session, options?.offlineDirectorInstruction);
     }
-    return { llmMessages, config, preset, regexes, nameToId, memberNames, enabledTools, userName, appTags: activeAppTags };
+    return { llmMessages, config, preset, regexes, nameToId, memberNames, enabledTools, userName, appTags: activeAppTags, thoughtSchemes };
 }
 
 function nativeGroupToolCallToTextCall(call: LlmToolCall, bundle: NativeChatToolBundle): ToolCall {
@@ -584,6 +610,7 @@ async function runNativeGroupToolLoop(params: {
     appTags: string[];
     signal?: AbortSignal;
     callbacks?: ChatCompletionCallbacks;
+    thoughtSchemes: Map<string, ThoughtScheme>;
 }): Promise<string> {
     const { session, llmMessages, config, preset, regexes, nameToId, memberNames, enabledTools, appTags, signal, callbacks } = params;
     const MAX_TOOL_ROUNDS = 5;
@@ -647,7 +674,7 @@ async function runNativeGroupToolLoop(params: {
             displayContent = stripOnlineThinkingTag(displayContent, onlineThinkingTag);
         }
         // 剔除预设配置的文本片段（<思考结束> 等残留标签）
-        displayContent = stripPresetTexts(displayContent, preset);
+        displayContent = stampGroupThoughtOutput(stripPresetTexts(displayContent, preset), nameToId, params.thoughtSchemes);
         const assistantForToolContext = stripStateAndInnerForPrompt(displayContent);
         if (result.toolCalls.length === 0) {
             throwIfAborted(signal);
@@ -817,7 +844,8 @@ export async function generateGroupChatCompletion(
     callbacks?: ChatCompletionCallbacks,
     options?: GroupChatPromptBuildOptions & { signal?: AbortSignal; skipMemorySummarization?: boolean },
 ): Promise<{ characterId: string; characterName: string; responseText: string }[]> {
-    const { llmMessages, config, preset, regexes, nameToId, memberNames, enabledTools, userName, appTags } = await buildGroupChatPromptMessages(session, history, {
+    const { llmMessages, config, preset, regexes, nameToId, memberNames, enabledTools, userName, appTags, thoughtSchemes } = await buildGroupChatPromptMessages(session, history, {
+        useCharacterThoughtScheme: true,
         appTags: options?.appTags,
         disableTools: options?.disableTools,
         promptProfile: options?.promptProfile,
@@ -847,6 +875,7 @@ export async function generateGroupChatCompletion(
             appTags,
             signal: options?.signal,
             callbacks,
+            thoughtSchemes,
         });
     } else {
 
@@ -901,7 +930,7 @@ export async function generateGroupChatCompletion(
             filteredOutput = stripOnlineThinkingTag(filteredOutput, onlineThinkingTag);
         }
         // 剔除预设配置的文本片段（<思考结束> 等残留标签），不进入消息/提示词
-        filteredOutput = stripPresetTexts(filteredOutput, preset);
+        filteredOutput = stampGroupThoughtOutput(stripPresetTexts(filteredOutput, preset), nameToId, thoughtSchemes);
 
         const toolFetches = parseToolFetches(filteredOutput);
         const { toolCalls } = parseToolCalls(filteredOutput);
@@ -1067,7 +1096,7 @@ export async function generateGroupChatCompletion(
                         finalRawOutput = stripOnlineThinkingTag(finalRawOutput, onlineThinkingTag);
                     }
                     // 剔除预设配置的文本片段（<思考结束> 等残留标签）
-                    finalRawOutput = stripPresetTexts(finalRawOutput, preset);
+                    finalRawOutput = stampGroupThoughtOutput(stripPresetTexts(finalRawOutput, preset), nameToId, thoughtSchemes);
                 } catch {
                     throwIfAborted(options?.signal);
                     /* use last output */
@@ -1252,7 +1281,7 @@ export async function previewGroupPromptPayload(
     history: ChatMessage[],
 ): Promise<{ messages: LLMMessage[]; characterName: string; model: string; presetName: string }> {
     // Use the SAME shared builder as generateGroupChatCompletion
-    const { llmMessages, config, preset } = await buildGroupChatPromptMessages(session, history);
+    const { llmMessages, config, preset } = await buildGroupChatPromptMessages(session, history, { useCharacterThoughtScheme: true });
 
     const apiMessages = previewMessagesForApi(config, preset, llmMessages);
 
@@ -1269,7 +1298,7 @@ export async function previewGroupPromptRequestSnapshot(
     history: ChatMessage[],
     options?: GroupChatPromptBuildOptions,
 ): Promise<DebugPromptSnapshot> {
-    const { llmMessages, config, preset, memberNames, enabledTools, userName, appTags } = await buildGroupChatPromptMessages(session, history, { ...options });
+    const { llmMessages, config, preset, memberNames, enabledTools, userName, appTags } = await buildGroupChatPromptMessages(session, history, { ...options, useCharacterThoughtScheme: true });
     const requestMessages = toLlmRequestMessages(llmMessages);
     const meta = { characterName: `群聊:${session.groupName || "群聊"}`, userName };
 
