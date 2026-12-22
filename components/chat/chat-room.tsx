@@ -1109,6 +1109,8 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
     const [activeOfflineTarget, setActiveOfflineTarget] = useState<OfflineActionTarget | null>(null);
     const [editingOfflineTarget, setEditingOfflineTarget] = useState<OfflineActionTarget | null>(null);
     const [editingOfflineContent, setEditingOfflineContent] = useState("");
+    const editingOfflineDirection = editingOfflineTarget?.role === "user"
+        && offlineTurns.find(turn => turn.id === editingOfflineTarget.turnId)?.directorInstruction !== undefined;
     const [regexRevision, setRegexRevision] = useState(0);
     // Whether there are unsent user messages waiting for AI generation
     const [pendingGenerate, setPendingGenerate] = useState(false);
@@ -4029,7 +4031,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
             : null;
         const hasParsedDisplay = Boolean(parsed?.content.trim() || parsed?.summary.trim());
         return {
-            userContent: turn.directorInstruction ?? renderDisplayText(turn.userContent, 1, true),
+            userContent: turn.directorInstruction === undefined ? renderDisplayText(turn.userContent, 1, true) : "",
             assistantContent: hasParsedDisplay
                 ? (parsed!.content.trim() || renderDisplayText(turn.assistantContent, 2, true))
                 : renderDisplayText(turn.assistantContent, 2, true),
@@ -4228,7 +4230,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
             setEditingOfflineContent("");
             return;
         }
-        if (!content) {
+        if (!content && !(editingOfflineTarget.role === "user" && turn.directorInstruction !== undefined)) {
             showChatToast("编辑内容不能为空");
             return;
         }
@@ -4874,6 +4876,14 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                     <button onClick={() => handleOfflineDeleteTurn(turn.id)} className="ctx-menu-btn ctx-menu-btn-danger">删除</button>
                     <button onClick={() => handleOfflineDeleteTurnsFrom(turn.id)} className="ctx-menu-btn ctx-menu-btn-danger">删除以下</button>
                 </div>
+                {role === "assistant" && turn.directorInstruction !== undefined && (
+                    <div className="flex">
+                        <button onClick={() => handleOfflineEditStart(turn, "user")} className="ctx-menu-btn">编辑幕后方向</button>
+                        {turn.directorInstruction.trim() && (
+                            <button onClick={() => { copyTextToClipboard(getOfflineCopyText(turn, "user")); setActiveOfflineTarget(null); }} className="ctx-menu-btn">复制方向</button>
+                        )}
+                    </div>
+                )}
                 <div data-menu-triangle className="ctx-menu-triangle absolute -top-[6px] w-0 h-0" />
             </div>
         );
@@ -5500,36 +5510,39 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                             <Fragment key={turn.id}>
                             {showTime && <div className="chat-offline-time">{formatChatUiTime(turn.createdAt)}</div>}
                             <div className="chat-offline-turn">
-                                <div className="chat-offline-entry" data-role="user" style={offlineDisplay.userContent.trim() ? undefined : { display: "none" }}>
-                                    {/* 头像占位：默认 display:none（见 chat.css），供自定义 CSS 显示 */}
-                                    <div className="chat-offline-avatar" aria-hidden="true">
-                                        {userIdentity?.avatarUrl ? <img src={userIdentity.avatarUrl} alt="" /> : <User size={18} color="var(--c-text)" />}
+                                {/* 幕后方向保留于轮次数据中，不进入剧情阅读区；可长按正文编辑。 */}
+                                {turn.directorInstruction === undefined && !!offlineDisplay.userContent.trim() && (
+                                    <div className="chat-offline-entry" data-role="user">
+                                        {/* 头像占位：默认 display:none（见 chat.css），供自定义 CSS 显示 */}
+                                        <div className="chat-offline-avatar" aria-hidden="true">
+                                            {userIdentity?.avatarUrl ? <img src={userIdentity.avatarUrl} alt="" /> : <User size={18} color="var(--c-text)" />}
+                                        </div>
+                                        <div className="chat-offline-label">你</div>
+                                        <div
+                                            className="chat-offline-text"
+                                            onPointerDown={(e) => { e.stopPropagation(); handleOfflinePointerDown(e, { turnId: turn.id, role: "user" }); }}
+                                            onPointerUp={(e) => handleMessagePointerUp(e)}
+                                            onPointerCancel={handleMessagePointerCancel}
+                                            onPointerLeave={handleMessagePointerCancel}
+                                            onPointerMove={(e) => {
+                                                if (startPosRef.current) {
+                                                    const dx = Math.abs(e.clientX - startPosRef.current.x);
+                                                    const dy = Math.abs(e.clientY - startPosRef.current.y);
+                                                    if (dx > 10 || dy > 10) handleMessagePointerCancel();
+                                                }
+                                            }}
+                                            onContextMenu={(e) => { e.preventDefault(); openOfflineContextMenu({ turnId: turn.id, role: "user" }, { x: e.clientX, y: e.clientY }); }}
+                                            {...(activeOfflineTarget?.turnId === turn.id && activeOfflineTarget.role === "user" ? { "data-active": "" } : {})}
+                                        >
+                                            {activeOfflineTarget?.turnId === turn.id && activeOfflineTarget.role === "user" && renderOfflineContextMenu(turn, "user")}
+                                            <BilingualTextBlock
+                                                text={offlineDisplay.userContent}
+                                                mode="markdown"
+                                                defaultExpanded={session.collapseBilingualTranslation !== false ? false : true}
+                                            />
+                                        </div>
                                     </div>
-                                    <div className="chat-offline-label">{turn.directorInstruction !== undefined ? "幕后方向" : "你"}</div>
-                                    <div
-                                        className="chat-offline-text"
-                                        onPointerDown={(e) => { e.stopPropagation(); handleOfflinePointerDown(e, { turnId: turn.id, role: "user" }); }}
-                                        onPointerUp={(e) => handleMessagePointerUp(e)}
-                                        onPointerCancel={handleMessagePointerCancel}
-                                        onPointerLeave={handleMessagePointerCancel}
-                                        onPointerMove={(e) => {
-                                            if (startPosRef.current) {
-                                                const dx = Math.abs(e.clientX - startPosRef.current.x);
-                                                const dy = Math.abs(e.clientY - startPosRef.current.y);
-                                                if (dx > 10 || dy > 10) handleMessagePointerCancel();
-                                            }
-                                        }}
-                                        onContextMenu={(e) => { e.preventDefault(); openOfflineContextMenu({ turnId: turn.id, role: "user" }, { x: e.clientX, y: e.clientY }); }}
-                                        {...(activeOfflineTarget?.turnId === turn.id && activeOfflineTarget.role === "user" ? { "data-active": "" } : {})}
-                                    >
-                                        {activeOfflineTarget?.turnId === turn.id && activeOfflineTarget.role === "user" && renderOfflineContextMenu(turn, "user")}
-                                        <BilingualTextBlock
-                                            text={offlineDisplay.userContent}
-                                            mode="markdown"
-                                            defaultExpanded={session.collapseBilingualTranslation !== false ? false : true}
-                                        />
-                                    </div>
-                                </div>
+                                )}
                                 <div className="chat-offline-entry" data-role="assistant">
                                     {/* 头像占位：默认 display:none（见 chat.css），供自定义 CSS 显示 */}
                                     <div className="chat-offline-avatar" aria-hidden="true">
@@ -5615,20 +5628,23 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                         })}
                         {(pendingOfflineUserText || isOfflineGenerating) && (
                             <div className="chat-offline-turn">
-                                <div className="chat-offline-entry" data-role="user" style={pendingOfflineUserText ? undefined : { display: "none" }}>
-                                    {/* 头像占位：默认 display:none（见 chat.css），供自定义 CSS 显示 */}
-                                    <div className="chat-offline-avatar" aria-hidden="true">
-                                        {userIdentity?.avatarUrl ? <img src={userIdentity.avatarUrl} alt="" /> : <User size={18} color="var(--c-text)" />}
+                                {/* 正在生成时同样不展示围观指令。 */}
+                                {!(session.isGroup && session.isSpectator) && !!pendingOfflineUserText && (
+                                    <div className="chat-offline-entry" data-role="user">
+                                        {/* 头像占位：默认 display:none（见 chat.css），供自定义 CSS 显示 */}
+                                        <div className="chat-offline-avatar" aria-hidden="true">
+                                            {userIdentity?.avatarUrl ? <img src={userIdentity.avatarUrl} alt="" /> : <User size={18} color="var(--c-text)" />}
+                                        </div>
+                                        <div className="chat-offline-label">你</div>
+                                        <div className="chat-offline-text">
+                                            <BilingualTextBlock
+                                                text={renderDisplayText(pendingOfflineUserText, 1, true)}
+                                                mode="markdown"
+                                                defaultExpanded={session.collapseBilingualTranslation !== false ? false : true}
+                                            />
+                                        </div>
                                     </div>
-                                    <div className="chat-offline-label">{session.isGroup && session.isSpectator ? "幕后方向" : "你"}</div>
-                                    <div className="chat-offline-text">
-                                        <BilingualTextBlock
-                                            text={session.isGroup && session.isSpectator ? pendingOfflineUserText : renderDisplayText(pendingOfflineUserText, 1, true)}
-                                            mode="markdown"
-                                            defaultExpanded={session.collapseBilingualTranslation !== false ? false : true}
-                                        />
-                                    </div>
-                                </div>
+                                )}
                                 {offlineStreamPreview?.content ? (
                                     /* 流式预览原地长出：与正式剧情正文同结构（头像/角色名/正文区），
                                        正文用轻量 pre-wrap 渲染（避免每帧 markdown/双语解析），落库时原地换成正式排版 */
@@ -6581,10 +6597,12 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                         <div className="flex items-center justify-between gap-3">
                             <div className="flex flex-col gap-1">
                                 <span className="menu-label">
-                                    {editingOfflineTarget.role === "user" ? "编辑线下输入" : "编辑线下回复"}
+                                    {editingOfflineDirection ? "编辑幕后方向" : editingOfflineTarget.role === "user" ? "编辑线下输入" : "编辑线下回复"}
                                 </span>
                                 <span className="menu-desc !mt-0">
-                                    {editingOfflineTarget.role === "user"
+                                    {editingOfflineDirection
+                                        ? "留空则自由推进；保存后重试该轮才会重新生成剧情"
+                                        : editingOfflineTarget.role === "user"
                                         ? "保存后会更新这一轮线下历史"
                                         : "保存后会重新解析 content 和摘要，并更新短期记忆事件流"}
                                 </span>
@@ -6609,7 +6627,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                             >取消</button>
                             <button
                                 onClick={handleOfflineEditSave}
-                                disabled={!editingOfflineContent.trim()}
+                                disabled={!editingOfflineDirection && !editingOfflineContent.trim()}
                                 className="ui-btn ui-btn-primary"
                                 type="button"
                             >保存</button>

@@ -1,6 +1,7 @@
 // Node 24+: real chat/offline storage logic, simulated persistence and minimal browser.
 import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { canRoleKnowGroupEvent, groupMemoryParticipantsAtEvent } from '../lib/role-memory-scope.ts';
 
@@ -274,4 +275,27 @@ test('offline retry replaces previous turns only when the target is still presen
     const replacement=offline.appendChatOfflineTurn({...input,replaceFromTurnId:target.id});
     assert.deepEqual(offline.loadChatOfflineTurns(group.id).map(t=>t.id),[first.id,replacement.id]);
     assert.equal(replacement.directorInstruction,'新方向');
+});
+
+test('offline story UI omits saved and pending director instructions, while preserving edit access',()=>{
+    // Source-level regression guard for the two render paths; no mobile DOM is available here.
+    const source=readFileSync(new URL('../components/chat/chat-room.tsx',import.meta.url),'utf8');
+    const view=source.slice(source.indexOf('{visibleOfflineTurns.map'),source.indexOf('{!offlineMode && hasMore &&'));
+    assert.match(view,/turn\.directorInstruction === undefined && !!offlineDisplay\.userContent\.trim\(\) && \(\s*<div className="chat-offline-entry" data-role="user"/);
+    assert.match(view,/!\(session\.isGroup && session\.isSpectator\) && !!pendingOfflineUserText && \(\s*<div className="chat-offline-entry" data-role="user"/);
+    assert.doesNotMatch(view,/"幕后方向"/);
+    assert.match(source,/role === "assistant" && turn\.directorInstruction !== undefined && \(\s*<div className="flex">\s*<button onClick=\{\(\) => handleOfflineEditStart\(turn, "user"\)\}/);
+});
+
+test('clearing a stored director direction preserves the generated story and its memory',()=>{
+    const group=chat.createGroupSession('clear-director',['a','c'],{isSpectator:true});
+    const saved=offline.appendChatOfflineTurn({sessionId:group.id,userContent:'',directorInstruction:'改变话题',
+        assistantContent:'白白和黑黑约好周三见面。',summary:'周三见面。',summaryTag:'summary'});
+    const before=offline.loadChatOfflineProjectionEntries('a').find(e=>e.id.endsWith(saved.id));
+    offline.updateChatOfflineTurn(group.id,saved.id,{directorInstruction:''});
+    const reloaded=offline.loadChatOfflineTurns(group.id)[0];
+    assert.equal(reloaded.directorInstruction,'');
+    assert.equal(reloaded.assistantContent,saved.assistantContent);
+    assert.equal(reloaded.summary,saved.summary);
+    assert.deepEqual(offline.loadChatOfflineProjectionEntries('a').find(e=>e.id.endsWith(saved.id)),before);
 });
