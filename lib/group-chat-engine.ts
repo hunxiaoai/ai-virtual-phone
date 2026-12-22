@@ -39,6 +39,7 @@ import {
     type NativeChatToolBundle,
 } from "./chat-engine";
 import type { CustomAppPromptProfile } from "./custom-app-types";
+import { appendOfflineDirectorInstruction } from "./offline-prompt-builder";
 import { isNeteaseConfigured } from "./music-service";
 import { buildCalendarScheduleMarker, getCurrentCalendarScheduleForPrompt } from "./calendar-storage";
 import { getWeekStartIso } from "./calendar-utils";
@@ -284,6 +285,7 @@ export type GroupChatPromptBuildOptions = {
     appTags?: string[];
     excludeOfflineSessionId?: string;
     disableTools?: boolean;
+    offlineDirectorInstruction?: string;
     promptProfile?: CustomAppPromptProfile | null;
     apiConfigId?: string;
 };
@@ -509,6 +511,7 @@ async function buildGroupChatPromptMessages(
 
     if (isOfflineMode) {
         appendOfflineSummaryInstruction(llmMessages, preset?.story_summary_tag?.trim() || "summary", session);
+        appendOfflineDirectorInstruction(llmMessages, session, options?.offlineDirectorInstruction);
     }
     return { llmMessages, config, preset, regexes, nameToId, memberNames, enabledTools, userName, appTags: activeAppTags };
 }
@@ -1138,7 +1141,7 @@ export type GroupOfflineChatCompletionResult = ParsedOfflineResponse & {
 export async function generateGroupOfflineChatCompletion(
     session: ChatSession,
     history: ChatMessage[],
-    options?: { signal?: AbortSignal; onStreamDelta?: (delta: string) => void },
+    options?: { signal?: AbortSignal; onStreamDelta?: (delta: string) => void; directorInstruction?: string },
 ): Promise<GroupOfflineChatCompletionResult> {
     const { llmMessages, config, preset, regexes } = await buildGroupChatPromptMessages(
         session,
@@ -1147,6 +1150,7 @@ export async function generateGroupOfflineChatCompletion(
             appTags: ["group_chat", "offline"],
             excludeOfflineSessionId: session.id,
             disableTools: true,
+            offlineDirectorInstruction: options?.directorInstruction,
         },
     );
     const summaryTag = preset?.story_summary_tag?.trim() || "summary";

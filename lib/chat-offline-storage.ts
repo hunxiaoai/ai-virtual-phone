@@ -10,6 +10,8 @@ export type ChatOfflineTurn = {
     id: string;
     sessionId: string;
     userContent: string;
+    /** Non-diegetic spectator direction; never part of character dialogue or shared memory. */
+    directorInstruction?: string;
     assistantContent: string;
     summary: string;
     summaryTag: string;
@@ -93,7 +95,8 @@ function normalizeTurn(value: unknown): ChatOfflineTurn | null {
     return {
         id: item.id,
         sessionId: item.sessionId,
-        userContent: item.userContent,
+        userContent: typeof item.directorInstruction === "string" ? "" : item.userContent,
+        directorInstruction: typeof item.directorInstruction === "string" ? item.directorInstruction : undefined,
         assistantContent: item.assistantContent,
         summary: typeof item.summary === "string" ? item.summary : "",
         summaryTag: typeof item.summaryTag === "string" && item.summaryTag.trim() ? item.summaryTag.trim() : "summary",
@@ -135,6 +138,8 @@ export function clearChatOfflineTurns(sessionId: string): void {
 export function appendChatOfflineTurn(input: {
     sessionId: string;
     userContent: string;
+    /** Non-diegetic spectator direction; never part of character dialogue or shared memory. */
+    directorInstruction?: string;
     assistantContent: string;
     summary: string;
     summaryTag: string;
@@ -142,11 +147,14 @@ export function appendChatOfflineTurn(input: {
     reasoningText?: string;
     thinkingText?: string;
     thinkingTag?: string;
+    /** On a successful retry only, replace the target and following turns. */
+    replaceFromTurnId?: string;
 }): ChatOfflineTurn {
     const turn: ChatOfflineTurn = {
         id: createTurnId(),
         sessionId: input.sessionId,
-        userContent: input.userContent,
+        userContent: typeof input.directorInstruction === "string" ? "" : input.userContent,
+        directorInstruction: input.directorInstruction,
         assistantContent: input.assistantContent,
         summary: input.summary,
         summaryTag: input.summaryTag.trim() || "summary",
@@ -157,14 +165,20 @@ export function appendChatOfflineTurn(input: {
         createdAt: new Date().toISOString(),
         groupMemoryParticipantIds: snapshotGroupMemoryParticipants(loadChatSessions().find(session => session.id === input.sessionId)),
     };
-    saveChatOfflineTurns(input.sessionId, [...loadChatOfflineTurns(input.sessionId), turn]);
+    const existing = loadChatOfflineTurns(input.sessionId);
+    if (input.replaceFromTurnId) {
+        const index = existing.findIndex(item => item.id === input.replaceFromTurnId);
+        if (index < 0) throw new Error("重试的线下记录已不存在");
+        existing.splice(index);
+    }
+    saveChatOfflineTurns(input.sessionId, [...existing, turn]);
     return turn;
 }
 
 export function updateChatOfflineTurn(
     sessionId: string,
     turnId: string,
-    patch: Partial<Pick<ChatOfflineTurn, "userContent" | "assistantContent" | "summary" | "summaryTag" | "rawText" | "reasoningText" | "thinkingText" | "thinkingTag">>,
+    patch: Partial<Pick<ChatOfflineTurn, "userContent" | "directorInstruction" | "assistantContent" | "summary" | "summaryTag" | "rawText" | "reasoningText" | "thinkingText" | "thinkingTag">>,
 ): ChatOfflineTurn | null {
     let updated: ChatOfflineTurn | null = null;
     const turns = loadChatOfflineTurns(sessionId).map((turn) => {

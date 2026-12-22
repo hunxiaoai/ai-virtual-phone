@@ -387,6 +387,7 @@ export function DebugPromptPanel() {
                         appTags: ["group_chat", "offline"],
                         excludeOfflineSessionId: activeChatSession.id,
                         disableTools: true,
+                        offlineDirectorInstruction: offlinePendingText,
                     });
                 } else {
                     await previewPromptRequestSnapshot(activeChatSession, offlineHistory, {
@@ -1118,7 +1119,7 @@ export function DebugPromptPanel() {
                                         value={offlinePendingText}
                                         onChange={e => setOfflinePendingText(e.target.value)}
                                         className="pv-select"
-                                        placeholder="输入下一条线下消息（可选）"
+                                        placeholder={activeChatSession.isGroup && activeChatSession.isSpectator ? "幕后剧情方向（可选）" : "输入下一条线下消息（可选）"}
                                     />
                                 )}
                             </>

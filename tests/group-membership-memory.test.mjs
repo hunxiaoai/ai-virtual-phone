@@ -52,7 +52,7 @@ const hooks = registerHooks({
 });
 const chat=await import('../lib/chat-storage.ts');
 const offline=await import('../lib/chat-offline-storage.ts');
-const {buildOfflinePromptHistory}=await import('../lib/offline-prompt-builder.ts');
+const {buildOfflinePromptHistory,appendOfflineDirectorInstruction}=await import('../lib/offline-prompt-builder.ts');
 const {mergeDuplicateSessionGroup,findDuplicateSessionGroups,findPromptableDuplicateSessionGroups}=await import('../lib/chat-session-merge.ts');
 hooks.deregister();
 await chat.hydrateChatStorage();
@@ -212,4 +212,66 @@ test('a recovered summary replaces blank or broken XML and is visible to future 
     const saved=offline.attachRecoveredOfflineSummary(parsed,'白白提议骑马，时间待定。');
     assert.equal(offline.parseOfflineResponse(saved.rawText,'summary').summary,saved.summary);
     assert.equal(offline.parseOfflineResponse(saved.rawText,'summary').content,parsed.content);
+});
+
+test('spectator direction is a separate last prompt instruction, never an in-story utterance',()=>{
+    const spectator=chat.createGroupSession('director-prompt',['a','c'],{isSpectator:true});
+    const normal=chat.createGroupSession('normal-prompt',['a','c']);
+    const base=[{role:'system',content:'原有预设'}];
+    appendOfflineDirectorInstruction(base,normal,'不应进入普通群');
+    appendOfflineDirectorInstruction(base,spectator,'  ');
+    assert.equal(base.length,1);
+    appendOfflineDirectorInstruction(base,spectator,'  让两人商量去看电影  ');
+    assert.equal(base.length,2);
+    assert.equal(base[1].role,'user');
+    assert.match(base[1].content,/用户不在场/);
+    assert.match(base[1].content,/不将未实现的指令写成事实/);
+    assert.ok(base[1].content.endsWith('让两人商量去看电影'));
+    assert.equal(buildOfflinePromptHistory(spectator,[],'未发送的幕后指令').length,0);
+    assert.equal(buildOfflinePromptHistory(normal,[],'在场用户说话')[0].content,'在场用户说话');
+});
+
+test('saved spectator direction survives reload and editing without leaking to role memory',()=>{
+    const group=chat.createGroupSession('director-storage',['a','c'],{isSpectator:true});
+    const saved=offline.appendChatOfflineTurn({sessionId:group.id,userContent:'不能入戏的指令',
+        directorInstruction:'让他们商量蓝色雨伞雕像',assistantContent:'白白提议23日16点看电影，黑黑同意。',
+        summary:'白白与黑黑约定23日16点看电影。',summaryTag:'summary'});
+    const reloaded=offline.loadChatOfflineTurns(group.id)[0];
+    assert.equal(reloaded.directorInstruction,'让他们商量蓝色雨伞雕像');
+    assert.equal(reloaded.userContent,'');
+    const history=buildOfflinePromptHistory(group,[reloaded],'下一条指令');
+    assert.equal(history.length,1);
+    assert.equal(history[0].role,'assistant');
+    assert.doesNotMatch(history[0].content,/蓝色雨伞雕像|不能入戏|下一条指令/);
+    const projection=offline.loadChatOfflineProjectionEntries('a').find(e=>e.id.endsWith(saved.id));
+    assert.match(projection.content,/23日16点看电影/);
+    assert.doesNotMatch(projection.content,/蓝色雨伞雕像|不能入戏/);
+    assert.ok(!offline.loadChatOfflineProjectionEntries('b').some(e=>e.id.endsWith(saved.id)));
+    offline.updateChatOfflineTurn(group.id,saved.id,{directorInstruction:'修改幕后指令'});
+    assert.equal(offline.loadChatOfflineTurns(group.id)[0].directorInstruction,'修改幕后指令');
+    assert.equal(offline.loadChatOfflineProjectionEntries('a').find(e=>e.id.endsWith(saved.id)).content,projection.content);
+});
+
+test('blank spectator continuation and legacy participating turns retain their existing history behavior',()=>{
+    const group=chat.createGroupSession('director-blank',['a','c'],{isSpectator:true});
+    const blank=offline.appendChatOfflineTurn({sessionId:group.id,userContent:'',directorInstruction:'',assistantContent:'继续故事',summary:'继续',summaryTag:'summary'});
+    assert.equal(offline.loadChatOfflineTurns(group.id)[0].directorInstruction,'');
+    assert.deepEqual(buildOfflinePromptHistory(group,[blank],'').map(m=>m.role),['assistant']);
+    const normal=chat.createGroupSession('legacy-participant',['a','c']);
+    const old=turn(normal.id,'历史摘要');
+    assert.equal(old.directorInstruction,undefined);
+    assert.deepEqual(buildOfflinePromptHistory(normal,[old],'下一句').map(m=>m.role),['user','assistant','user']);
+});
+
+test('offline retry replaces previous turns only when the target is still present',()=>{
+    const group=chat.createGroupSession('director-retry',['a','c'],{isSpectator:true});
+    const first=turn(group.id,'first');
+    const target=turn(group.id,'target');
+    const later=turn(group.id,'later');
+    const input={sessionId:group.id,userContent:'',directorInstruction:'新方向',assistantContent:'新正文',summary:'新摘要',summaryTag:'summary'};
+    assert.throws(()=>offline.appendChatOfflineTurn({...input,replaceFromTurnId:'missing'}),/已不存在/);
+    assert.deepEqual(offline.loadChatOfflineTurns(group.id).map(t=>t.id),[first.id,target.id,later.id]);
+    const replacement=offline.appendChatOfflineTurn({...input,replaceFromTurnId:target.id});
+    assert.deepEqual(offline.loadChatOfflineTurns(group.id).map(t=>t.id),[first.id,replacement.id]);
+    assert.equal(replacement.directorInstruction,'新方向');
 });

@@ -45,7 +45,7 @@ import { ConfirmDialog } from "@/components/ui/modal";
 import { deleteWeixinCloudMessagesFromCloud, emitWeixinSyncToast, syncAllWeixinBotRuntimesToCloud } from "@/lib/weixin-cloud-sync";
 import { loadBindingConfig, loadPresets, loadRegexes, resolveBinding, resolveUserIdentity } from "@/lib/settings-storage";
 import { generateGroupChatCompletion, generateGroupOfflineChatCompletion, parseGroupChatResponse, buildEditableGroupRoundText } from "@/lib/group-chat-engine";
-import { appendChatOfflineTurn, deleteChatOfflineTurn, deleteChatOfflineTurnsFrom, extractThinkingTag, loadChatOfflineTurns, parseOfflineResponse, saveChatOfflineTurns, updateChatOfflineTurn, type ChatOfflineTurn } from "@/lib/chat-offline-storage";
+import { appendChatOfflineTurn, deleteChatOfflineTurn, deleteChatOfflineTurnsFrom, extractThinkingTag, loadChatOfflineTurns, parseOfflineResponse, updateChatOfflineTurn, type ChatOfflineTurn } from "@/lib/chat-offline-storage";
 import { applyDisplayRegex, applyEditRegex } from "@/lib/llm-prompt-assembler";
 import { scheduleFollowUp, cancelFollowUp, cancelBackgroundGeneration, isBackgroundReplyGenerating } from "@/lib/follow-up-service";
 import { useKeyboardDismissAutoSend } from "@/components/chat/use-keyboard-dismiss-auto-send";
@@ -1024,8 +1024,8 @@ const OfflineTextInputBar = memo(forwardRef<OfflineTextInputHandle, {
                 }}
                 enterKeyHint={enterToSendEnabled ? "send" : "enter"}
                 className="chat-input-textarea"
-                disabled={isSpectator}
-                placeholder={isSpectator ? "围观中，点右侧按钮推进他们的线下互动" : undefined}
+                disabled={isSpectator && isOfflineGenerating}
+                placeholder={isSpectator ? "可输入幕后剧情方向，留空自由推进" : undefined}
             />
             <div className="chat-input-actions">
                 <button
@@ -1057,8 +1057,8 @@ const OfflineTextInputBar = memo(forwardRef<OfflineTextInputHandle, {
                     onClick={() => { if (isOfflineGenerating) onStopGeneration(); else handleSubmit(); }}
                     disabled={!isOfflineGenerating && !isSpectator && !inputText.trim()}
                     className="ui-bare-btn text-[var(--c-text)]"
-                    aria-label={isOfflineGenerating ? "停止线下生成" : "发送"}
-                    title={isOfflineGenerating ? "停止线下生成" : "发送"}
+                    aria-label={isOfflineGenerating ? "停止线下生成" : isSpectator ? "推进剧情" : "发送"}
+                    title={isOfflineGenerating ? "停止线下生成" : isSpectator ? "推进剧情" : "发送"}
                 >
                     {isOfflineGenerating ? (
                         <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -4017,7 +4017,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
     const buildOfflinePromptHistory = (turns: ChatOfflineTurn[], pendingUserContent: string): ChatMessage[] =>
         buildOfflinePromptHistoryShared(session, turns, pendingUserContent);
     const getOfflineCopyText = (turn: ChatOfflineTurn, role: OfflineActionTarget["role"]): string => {
-        if (role === "user") return turn.userContent;
+        if (role === "user") return turn.directorInstruction ?? turn.userContent;
         return formatOfflineTurnXml(turn);
     };
 
@@ -4029,7 +4029,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
             : null;
         const hasParsedDisplay = Boolean(parsed?.content.trim() || parsed?.summary.trim());
         return {
-            userContent: renderDisplayText(turn.userContent, 1, true),
+            userContent: turn.directorInstruction ?? renderDisplayText(turn.userContent, 1, true),
             assistantContent: hasParsedDisplay
                 ? (parsed!.content.trim() || renderDisplayText(turn.assistantContent, 2, true))
                 : renderDisplayText(turn.assistantContent, 2, true),
@@ -4090,7 +4090,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
     const handleOfflineEditStart = (turn: ChatOfflineTurn, role: OfflineActionTarget["role"]) => {
         setActiveOfflineTarget(null);
         setEditingOfflineTarget({ turnId: turn.id, role });
-        setEditingOfflineContent(role === "user" ? turn.userContent : formatOfflineTurnXml(turn));
+        setEditingOfflineContent(role === "user" ? (turn.directorInstruction ?? turn.userContent) : formatOfflineTurnXml(turn));
     };
 
     const toggleOfflineMode = () => {
@@ -4141,7 +4141,8 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
             return false;
         }
         const currentText = inputText.trim();
-        if (!currentText && !(session.isGroup && session.isSpectator)) return false;
+        const isSpectatorDirection = !!session.isGroup && !!session.isSpectator;
+        if (!currentText && !isSpectatorDirection) return false;
 
         cancelFollowUp(session.id);
         setShowPlusMenu(false);
@@ -4183,7 +4184,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                     });
                 };
                 const result = session.isGroup
-                    ? await generateGroupOfflineChatCompletion(session, history, { signal: offlineRun.controller.signal, onStreamDelta: onOfflineDelta })
+                    ? await generateGroupOfflineChatCompletion(session, history, { signal: offlineRun.controller.signal, onStreamDelta: onOfflineDelta, directorInstruction: isSpectatorDirection ? currentText : undefined })
                     : await generateOfflineChatCompletion(session, history, { signal: offlineRun.controller.signal, onStreamDelta: onOfflineDelta });
                 if (!isCurrentOfflineRun()) return;
                 const assistantContent = result.content.trim() || result.rawText.trim();
@@ -4191,7 +4192,8 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                 if (!result.summary.trim()) showChatToast(`未提取到 <${result.summaryTag}> 摘要`);
                 const saved = appendChatOfflineTurn({
                     sessionId: session.id,
-                    userContent: currentText,
+                    userContent: isSpectatorDirection ? "" : currentText,
+                    ...(isSpectatorDirection ? { directorInstruction: currentText } : {}),
                     assistantContent,
                     summary: result.summary.trim(),
                     summaryTag: result.summaryTag,
@@ -4232,8 +4234,9 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
         }
 
         if (editingOfflineTarget.role === "user") {
-            const nextContent = applyEditTextRegex(content, 1, true);
-            const updated = updateChatOfflineTurn(session.id, turn.id, { userContent: nextContent });
+            const updated = updateChatOfflineTurn(session.id, turn.id, turn.directorInstruction !== undefined
+                ? { directorInstruction: content }
+                : { userContent: applyEditTextRegex(content, 1, true) });
             if (updated) setOfflineTurns(prev => prev.map(item => item.id === updated.id ? updated : item));
             setEditingOfflineTarget(null);
             setEditingOfflineContent("");
@@ -4285,8 +4288,13 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
         if (idx < 0) return;
         const targetTurn = offlineTurns[idx];
         const baseTurns = offlineTurns.slice(0, idx);
-        const retryInput = targetTurn.userContent.trim();
-        if (!retryInput) {
+        const isSpectatorDirection = !!session.isGroup && !!session.isSpectator;
+        const retryInput = (targetTurn.directorInstruction ?? targetTurn.userContent).trim();
+        if (targetTurn.directorInstruction !== undefined && !isSpectatorDirection) {
+            showChatToast("请在线下围观会话中重试幕后指令");
+            return;
+        }
+        if (!retryInput && !isSpectatorDirection) {
             showChatToast("这一轮没有可重试的用户输入");
             return;
         }
@@ -4297,8 +4305,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
         setShowEmojiPanel(false);
         setShowStickerPanel(false);
         setRichModal(null);
-        saveChatOfflineTurns(session.id, baseTurns);
-        setOfflineTurns(baseTurns);
+        // Keep the previous story visible until a replacement is successfully generated.
         setPendingOfflineUserText(retryInput);
         offlineGenerationInputRef.current = retryInput;
         setIsOfflineGenerating(true);
@@ -4333,15 +4340,17 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                 });
             };
             const result = session.isGroup
-                ? await generateGroupOfflineChatCompletion(session, history, { signal: offlineRun.controller.signal, onStreamDelta: onOfflineDelta })
+                ? await generateGroupOfflineChatCompletion(session, history, { signal: offlineRun.controller.signal, onStreamDelta: onOfflineDelta, directorInstruction: isSpectatorDirection ? retryInput : undefined })
                 : await generateOfflineChatCompletion(session, history, { signal: offlineRun.controller.signal, onStreamDelta: onOfflineDelta });
             if (!isCurrentOfflineRun()) return;
             const assistantContent = result.content.trim() || result.rawText.trim();
             if (!assistantContent) throw new Error("AI 没有返回线下正文");
             if (!result.summary.trim()) showChatToast(`未提取到 <${result.summaryTag}> 摘要`);
-            const saved = appendChatOfflineTurn({
+            appendChatOfflineTurn({
                 sessionId: session.id,
-                userContent: retryInput,
+                userContent: isSpectatorDirection ? "" : retryInput,
+                ...(isSpectatorDirection ? { directorInstruction: retryInput } : {}),
+                replaceFromTurnId: targetTurn.id,
                 assistantContent,
                 summary: result.summary.trim(),
                 summaryTag: result.summaryTag,
@@ -4350,7 +4359,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                 thinkingText: result.thinking,
                 thinkingTag: result.thinkingTag,
             });
-            setOfflineTurns([...baseTurns, saved]);
+            setOfflineTurns(loadChatOfflineTurns(session.id));
         } catch (error: any) {
             if (!isCurrentOfflineRun() || isAbortLikeError(error)) return;
             offlineTextInputRef.current?.setText(retryInput);
@@ -5496,7 +5505,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                                     <div className="chat-offline-avatar" aria-hidden="true">
                                         {userIdentity?.avatarUrl ? <img src={userIdentity.avatarUrl} alt="" /> : <User size={18} color="var(--c-text)" />}
                                     </div>
-                                    <div className="chat-offline-label">你</div>
+                                    <div className="chat-offline-label">{turn.directorInstruction !== undefined ? "幕后方向" : "你"}</div>
                                     <div
                                         className="chat-offline-text"
                                         onPointerDown={(e) => { e.stopPropagation(); handleOfflinePointerDown(e, { turnId: turn.id, role: "user" }); }}
@@ -5611,10 +5620,10 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                                     <div className="chat-offline-avatar" aria-hidden="true">
                                         {userIdentity?.avatarUrl ? <img src={userIdentity.avatarUrl} alt="" /> : <User size={18} color="var(--c-text)" />}
                                     </div>
-                                    <div className="chat-offline-label">你</div>
+                                    <div className="chat-offline-label">{session.isGroup && session.isSpectator ? "幕后方向" : "你"}</div>
                                     <div className="chat-offline-text">
                                         <BilingualTextBlock
-                                            text={renderDisplayText(pendingOfflineUserText, 1, true)}
+                                            text={session.isGroup && session.isSpectator ? pendingOfflineUserText : renderDisplayText(pendingOfflineUserText, 1, true)}
                                             mode="markdown"
                                             defaultExpanded={session.collapseBilingualTranslation !== false ? false : true}
                                         />
