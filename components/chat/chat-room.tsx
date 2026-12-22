@@ -28,6 +28,7 @@ import remarkGfm from "remark-gfm";
 import { createPortal } from "react-dom";
 
 import { loadCharacters } from "@/lib/character-storage";
+import { CHAT_AVATAR_UPDATED_EVENT } from "@/lib/chat-avatar";
 import { Character } from "@/lib/character-types";
 import { loadCustomAppChatPlusActions, type RegisteredCustomAppChatPlusAction } from "@/lib/custom-app-chat-directives";
 import { CUSTOM_APPS_UPDATED_EVENT, getInstalledCustomApp } from "@/lib/custom-app-storage";
@@ -52,7 +53,7 @@ import { useKeyboardDismissAutoSend } from "@/components/chat/use-keyboard-dismi
 import { cancelBailoutKey } from "@/lib/push-bailout-client";
 import { PENDING_REPLY_PREFIX } from "@/lib/friend-request-engine";
 import type { UserIdentity } from "@/components/settings/user-identity";
-import { AlertCircle, Blocks, Check, Trash2, User, ChevronLeft, ChevronRight, Clapperboard, Clock, Gift, Languages, Loader2, MoreHorizontal, X } from "lucide-react";
+import { AlertCircle, Blocks, Check, Trash2, User, ChevronLeft, ChevronRight, Clapperboard, Gift, Languages, Loader2, MoreHorizontal, X } from "lucide-react";
 import { setDebugChatState } from "@/lib/debug-store";
 import { SessionCustomCSS } from "@/components/ui/session-custom-css";
 import { setChatActive } from "@/lib/music-action-queue";
@@ -1086,6 +1087,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
         const chars = loadCharacters();
         return chars.find(c => c.id === session.contactId) || null;
     });
+    const [avatarRevision, setAvatarRevision] = useState(0);
     const [isGenerating, setIsGenerating] = useState(false);
     const [offlineMode, setOfflineMode] = useState(false);
     const [theaterMode, setTheaterMode] = useState(() => kvGet(CHAT_THEATER_MODE_PREFIX + session.id) === "1");
@@ -1129,6 +1131,20 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
     const [callInitiator, setCallInitiator] = useState<"user" | "character">("user");
     const [callInitiatorName, setCallInitiatorName] = useState<string>("");
     const [userIdentity, setUserIdentity] = useState<UserIdentity | null>(null);
+    useEffect(() => {
+        const refreshAvatars = () => {
+            setCharacter(loadCharacters().find(c => c.id === session.contactId) ?? null);
+            setAvatarRevision(v => v + 1);
+        };
+        const refreshIdentity = () => setUserIdentity(resolveUserIdentity(session.isGroup ? undefined : session.contactId, session.isGroup ? "group_chat" : "chat"));
+        refreshIdentity();
+        window.addEventListener(CHAT_AVATAR_UPDATED_EVENT, refreshAvatars);
+        window.addEventListener("settings-bindings-updated", refreshIdentity);
+        return () => {
+            window.removeEventListener(CHAT_AVATAR_UPDATED_EVENT, refreshAvatars);
+            window.removeEventListener("settings-bindings-updated", refreshIdentity);
+        };
+    }, [session.contactId, session.isGroup]);
     const [enterToSendEnabled, setEnterToSendEnabled] = useState(() => loadChatAppSettings().enterToSendEnabled === true);
 
     // Rich media input modals
@@ -1286,6 +1302,13 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
     const [selectedMessageIds, setSelectedMessageIds] = useState<Set<string>>(new Set());
     const [showConfirmMultiDelete, setShowConfirmMultiDelete] = useState(false);
     const [expandedMonologueId, setExpandedThinkingId] = useState<string | null>(null);
+    useEffect(() => {
+        if (!expandedMonologueId) return;
+        const close = (e: KeyboardEvent) => { if (e.key === "Escape") setExpandedThinkingId(null); };
+        window.addEventListener("keydown", close);
+        return () => window.removeEventListener("keydown", close);
+    }, [expandedMonologueId]);
+    useEffect(() => { setExpandedThinkingId(null); }, [offlineMode, showSettings]);
     // 思维链底部弹窗：存当前查看的 reasoning 文本，null = 关闭
     const [reasoningSheetText, setReasoningSheetText] = useState<string | null>(null);
     // 思维链翻译（弹窗内点击翻译按钮生成，切换弹窗内容时重置）
@@ -1572,7 +1595,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
             if (c) map.set(id, c);
         }
         return map;
-    }, [session.isGroup, session.participantIds]);
+    }, [session.isGroup, session.participantIds, avatarRevision]);
 
     // Flat array of group characters for components that need it
     const groupCharacters = useMemo(() => [...groupCharMap.values()], [groupCharMap]);
@@ -1723,7 +1746,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
     );
 
     useEffect(() => {
-        setUserIdentity(resolveUserIdentity(session.contactId, "chat"));
+        setExpandedThinkingId(null);
         setTransientMessages([]);
         setOfflineMode(kvGet(CHAT_OFFLINE_MODE_PREFIX + session.id) === "1");
         setOfflineVisibleCount(OFFLINE_INITIAL_LOAD);
@@ -5582,9 +5605,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                                             onClick={(e) => { e.stopPropagation(); setReasoningSheetText(turn.thinkingText || turn.reasoningText || null); }}
                                             aria-label="查看思考过程"
                                         >
-                                            <Clock size={13} strokeWidth={1.8} className="chat-reasoning-trigger-icon" />
                                             <span className="chat-reasoning-trigger-text">{reasoningPreviewLine(turn.thinkingText || turn.reasoningText || "")}</span>
-                                            <ChevronRight size={14} strokeWidth={1.8} className="chat-reasoning-trigger-icon" />
                                         </button>
                                     )}
                                     <div
@@ -5863,9 +5884,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                                         onClick={(e) => { e.stopPropagation(); setReasoningSheetText(renderMsg.reasoningText || null); }}
                                         aria-label="查看思考过程"
                                     >
-                                        <Clock size={13} strokeWidth={1.8} className="chat-reasoning-trigger-icon" />
                                         <span className="chat-reasoning-trigger-text">{reasoningPreviewLine(renderMsg.reasoningText)}</span>
-                                        <ChevronRight size={14} strokeWidth={1.8} className="chat-reasoning-trigger-icon" />
                                     </button>
                                 </div>
                             )}
@@ -5954,59 +5973,50 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                                 ) : (
                                     <>
                                         {msg.role !== "user" && !isEmptyBubble && (
-                                            isSilentThought ? (
-                                                /* Silent + inner monologue: no avatar, just heart */
-                                                <div
-                                                    onPointerDown={(e) => { e.stopPropagation(); handleMessagePointerDown(e, msg.id); }}
-                                                    onPointerUp={(e) => handleMessagePointerUp(e)}
-                                                    onPointerCancel={handleMessagePointerCancel}
-                                                    onPointerLeave={handleMessagePointerCancel}
-                                                    onPointerMove={(e) => {
-                                                        if (startPosRef.current) {
-                                                            const dx = Math.abs(e.clientX - startPosRef.current.x);
-                                                            const dy = Math.abs(e.clientY - startPosRef.current.y);
-                                                            if (dx > 10 || dy > 10) handleMessagePointerCancel();
-                                                        }
-                                                    }}
-                                                    onContextMenu={(e) => { e.preventDefault(); openMessageContextMenu(msg.id, { x: e.clientX, y: e.clientY }); }}
-                                                    onClick={(e) => {
-                                                        if (activeMessageId === msg.id) return;
-                                                        e.stopPropagation();
-                                                        setExpandedThinkingId(prev => prev === msg.id ? null : msg.id);
-                                                    }}
-                                                    className="chat-monologue-heart flex items-center justify-center shrink-0 w-[40px] h-[24px] relative cursor-pointer"
-                                                    title={session.isGroup ? `${msg.senderName || "群成员"}的折叠状态` : "查看折叠状态"}
-                                                    aria-label={session.isGroup ? `${msg.senderName || "群成员"}的折叠状态` : "查看折叠状态"}
-                                                    {...(activeMessageId === msg.id ? { "data-active": "" } : {})}
-                                                >
-                                                    <span className="chat-monologue-heart ts-18 leading-none inline-block" {...(expandedMonologueId === msg.id ? { "data-active": "" } : {})}><svg viewBox="0 0 16 16" width="18" height="18" style={{display:"block"}}><path d="M8 14s-6-4-6-8c0-2.5 1.5-4 3.5-4 1 0 2 .5 2.5 1.5C8.5 2.5 9.5 2 10.5 2 12.5 2 14 3.5 14 6c0 4-6 8-6 8z" fill="currentColor"/></svg></span>
-                                                    {activeMessageId === msg.id && renderDeleteOnlyContextMenu(() => handleDeleteMessage(getStoredActionMessageId(msg)), () => startMultiSelectFromMessage(msg))}
-                                                </div>
-                                            ) : (
-                                                <div className="chat-msg-avatar flex flex-col items-center gap-1 shrink-0">
-                                                    {(() => {
-                                                        const senderChar = session.isGroup && msg.senderCharacterId
-                                                            ? groupCharMap.get(msg.senderCharacterId) || character
-                                                            : character;
-                                                        return (
-                                                            <>
-                                                    <div onDoubleClick={() => {
-                                                        const targetChar = session.isGroup && msg.senderCharacterId
-                                                            ? groupCharMap.get(msg.senderCharacterId) || character
-                                                            : character;
-                                                        if (targetChar) sendRichMessage("poke", { pokeTarget: targetChar.name });
-                                                    }} className="w-[40px] h-[40px] rounded-[20px] bg-[var(--c-input)] overflow-hidden cursor-pointer">
-                                                        {senderChar?.avatar ? (
-                                                            <img src={senderChar.avatar} className="w-full h-full object-cover" alt="" />
-                                                        ) : (
-                                                            <ChatFallbackAvatar />
-                                                        )}
-                                                    </div>
-                                                            </>
-                                                        );
-                                                    })()}
-                                                </div>
-                                            )
+                                            <div
+                                                className="chat-msg-avatar flex flex-col items-center gap-1 shrink-0"
+                                                {...(hasFoldedPanel ? { "data-has-thought": "" } : {})}
+                                                {...(isSilentThought ? { "data-silent-thought": "" } : {})}
+                                            >
+                                                {(() => {
+                                                    const senderChar = session.isGroup && msg.senderCharacterId
+                                                        ? groupCharMap.get(msg.senderCharacterId) || character
+                                                        : character;
+                                                    return (
+                                                        <button
+                                                            type="button"
+                                                            className="chat-avatar-action w-[40px] h-[40px] rounded-[20px] bg-[var(--c-input)] cursor-pointer"
+                                                            aria-label={hasFoldedPanel ? `${msg.senderName || senderChar?.name || "角色"}的心声` : `${senderChar?.name || "角色"}头像，双击拍一拍`}
+                                                            aria-haspopup={hasFoldedPanel ? "dialog" : undefined}
+                                                            aria-expanded={hasFoldedPanel ? expandedMonologueId === msg.id : undefined}
+                                                            onClick={e => {
+                                                                if (isMultiSelectMode) return;
+                                                                e.stopPropagation();
+                                                                if (hasFoldedPanel && activeMessageId !== msg.id) setExpandedThinkingId(msg.id);
+                                                            }}
+                                                            onDoubleClick={e => {
+                                                                if (isMultiSelectMode || hasFoldedPanel) return;
+                                                                e.stopPropagation();
+                                                                if (senderChar) sendRichMessage("poke", { pokeTarget: senderChar.name });
+                                                            }}
+                                                            onPointerDown={isSilentThought ? e => { if (!isMultiSelectMode) { e.stopPropagation(); handleMessagePointerDown(e, msg.id); } } : undefined}
+                                                            onPointerUp={isSilentThought ? handleMessagePointerUp : undefined}
+                                                            onPointerCancel={isSilentThought ? handleMessagePointerCancel : undefined}
+                                                            onPointerLeave={isSilentThought ? handleMessagePointerCancel : undefined}
+                                                            onPointerMove={isSilentThought ? e => {
+                                                                if (startPosRef.current && Math.hypot(e.clientX - startPosRef.current.x, e.clientY - startPosRef.current.y) > 10) handleMessagePointerCancel();
+                                                            } : undefined}
+                                                            onContextMenu={isSilentThought ? e => { e.preventDefault(); openMessageContextMenu(msg.id, { x: e.clientX, y: e.clientY }); } : undefined}
+                                                        >
+                                                            <span className="chat-avatar-image">
+                                                                {senderChar?.avatar ? <img src={senderChar.avatar} className="w-full h-full object-cover" alt="" /> : <ChatFallbackAvatar />}
+                                                            </span>
+                                                            {hasFoldedPanel && <span className="chat-avatar-thought-dot" aria-hidden="true" />}
+                                                        </button>
+                                                    );
+                                                })()}
+                                                {isSilentThought && activeMessageId === msg.id && renderDeleteOnlyContextMenu(() => handleDeleteMessage(getStoredActionMessageId(msg)), () => startMultiSelectFromMessage(msg))}
+                                            </div>
                                         )}
                                         {!isSilentThought && !isEmptyBubble && <div
                                             className={`chat-msg-content-wrap flex flex-col min-w-0 max-w-[70%] ${isStandaloneHtmlPreview ? "chat-msg-content-wrap-html" : ""}`}
@@ -6062,19 +6072,6 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                                             />
                                         </div>
                                         </div>}
-                                        {msg.role !== "user" && !isSilentThought && !isEmptyBubble && hasFoldedPanel && (
-                                            <button
-                                                onClick={(e) => { e.stopPropagation(); setExpandedThinkingId(prev => prev === msg.id ? null : msg.id); }}
-                                                className="chat-monologue-heart bg-none border-none cursor-pointer p-1 ts-14 leading-none self-end shrink-0 -ml-2"
-                                                {...(expandedMonologueId === msg.id ? { "data-active": "" } : {})}
-                                                title="查看折叠状态"
-                                                aria-label="查看折叠状态"
-                                            >
-                                                <svg viewBox="0 0 16 16" width="14" height="14" style={{display:"block"}}>
-                                                    <path d="M8 14s-6-4-6-8c0-2.5 1.5-4 3.5-4 1 0 2 .5 2.5 1.5C8.5 2.5 9.5 2 10.5 2 12.5 2 14 3.5 14 6c0 4-6 8-6 8z" fill="currentColor"/>
-                                                </svg>
-                                            </button>
-                                        )}
                                         {msg.role === "user" && !isEmptyBubble && (
                                             <div className="chat-msg-avatar w-[40px] h-[40px] rounded-[20px] bg-[var(--c-page-body-bg)] shrink-0 flex items-center justify-center overflow-hidden">
                                                 {userIdentity?.avatarUrl ? (
@@ -6101,47 +6098,40 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                                     {msg.role === "user" && <div className="w-[40px] shrink-0" />}
                                 </div>
                             )}
-                            {/* 状态栏：一律裸渲染，不套便利贴外框（自定义模式下交给用户的渲染代码，
-                                否则 [状态栏] 原文直接走 markdown/内联 HTML，让 AI 直出的卡片自己当外框）。
-                                状态值跟内心独白走（留在便利贴里）；这轮没有内心独白时便利贴不出现，
-                                数值裸放在状态栏上方。 */}
-                            {hasFoldedPanel && expandedMonologueId === msg.id
-                                && (renderMsg.statusPanel || (!renderMsg.innerMonologue && cardStateValues && cardStateValues.length > 0)) && (
-                                <div className="chat-status-bare">
-                                    {!renderMsg.innerMonologue && cardStateValues && cardStateValues.length > 0 && (
-                                        <StateValuesPanel stateValues={cardStateValues} />
-                                    )}
-                                    {renderMsg.statusPanel && (
-                                        msg.statusRegionMode === "custom" && statusRegionCfg.renderHtml.trim() ? (
-                                            <CustomStatusFrame html={statusRegionCfg.renderHtml} raw={renderMsg.statusPanel} />
-                                        ) : (
-                                            <BilingualTextBlock text={msg.displayProjected ? renderMsg.statusPanel : renderDisplayText(renderMsg.statusPanel, 6, false)} mode="markdown" defaultExpanded={session.collapseBilingualTranslation !== false ? false : true} />
-                                        )
-                                    )}
-                                </div>
-                            )}
-                            {/* Inner monologue card (sticky note / journal style) */}
-                            {hasFoldedPanel && expandedMonologueId === msg.id && renderMsg.innerMonologue && (
-                                <div className="chat-thought-card">
-                                    {/* Decorative washi tape */}
-                                    <div className="chat-thought-tape-left" />
-                                    <div className="chat-thought-tape-right" />
-                                    {/* Title */}
-                                    <div className="chat-thought-title">
-                                        💭 内心独白
+                            {/* Each avatar opens only this message's stored panel; portal avoids scroller clipping. */}
+                            {hasFoldedPanel && expandedMonologueId === msg.id && wrapperRef.current && createPortal(
+                                <div className="modal-overlay chat-thought-overlay" data-ui="modal" role="dialog" aria-modal="true" aria-label="角色心声" onClick={e => { e.stopPropagation(); setExpandedThinkingId(null); }}>
+                                    <div className="chat-thought-popover" onClick={e => e.stopPropagation()}>
+                                        <div className="chat-thought-popover-header">
+                                            <div>
+                                                <div className="chat-thought-popover-name">{session.isGroup ? (msg.senderName || "群成员") : (character?.name || "TA")}</div>
+                                                <div className="chat-thought-popover-label">心声</div>
+                                            </div>
+                                            <button type="button" className="chat-thought-close" onClick={() => setExpandedThinkingId(null)} aria-label="关闭心声"><X size={18} strokeWidth={1.8} /></button>
+                                        </div>
+                                        <div className="chat-thought-popover-body">
+                                            {(renderMsg.statusPanel || (!renderMsg.innerMonologue && cardStateValues && cardStateValues.length > 0)) && (
+                                                <div className="chat-status-bare">
+                                                    {!renderMsg.innerMonologue && cardStateValues && cardStateValues.length > 0 && <StateValuesPanel stateValues={cardStateValues} />}
+                                                    {renderMsg.statusPanel && (
+                                                        msg.statusRegionMode === "custom" && statusRegionCfg.renderHtml.trim()
+                                                            ? <CustomStatusFrame html={statusRegionCfg.renderHtml} raw={renderMsg.statusPanel} />
+                                                            : <BilingualTextBlock text={msg.displayProjected ? renderMsg.statusPanel : renderDisplayText(renderMsg.statusPanel, 6, false)} mode="markdown" defaultExpanded={session.collapseBilingualTranslation !== false ? false : true} />
+                                                    )}
+                                                </div>
+                                            )}
+                                            {renderMsg.innerMonologue && (
+                                                <div className="chat-thought-card">
+                                                    {cardStateValues && cardStateValues.length > 0 && <StateValuesPanel stateValues={cardStateValues} />}
+                                                    <div className="chat-thought-body">
+                                                        <BilingualTextBlock text={msg.displayProjected ? renderMsg.innerMonologue : renderDisplayText(renderMsg.innerMonologue, 6, false)} mode="markdown" defaultExpanded={session.collapseBilingualTranslation !== false ? false : true} />
+                                                    </div>
+                                                </div>
+                                            )}
+                                        </div>
                                     </div>
-                                    {/* State values panel */}
-                                    {cardStateValues && cardStateValues.length > 0 && (
-                                        <StateValuesPanel stateValues={cardStateValues} />
-                                    )}
-                                    <div className="chat-thought-body">
-                                        <BilingualTextBlock text={msg.displayProjected ? renderMsg.innerMonologue : renderDisplayText(renderMsg.innerMonologue, 6, false)} mode="markdown" defaultExpanded={session.collapseBilingualTranslation !== false ? false : true} />
-                                    </div>
-                                    {/* Signature */}
-                                    <div className="chat-thought-sig">
-                                        — {session.isGroup ? (msg.senderName || "群成员") : (character?.name || "TA")}
-                                    </div>
-                                </div>
+                                </div>,
+                                wrapperRef.current
                             )}
                         </div>
                     );

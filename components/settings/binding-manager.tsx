@@ -106,7 +106,7 @@ const canBindRegexInApp = (appId: string | null | undefined): boolean => (
     Boolean(appId && (REGEX_BINDABLE_APP_IDS.includes(appId as ContentAppId) || isCustomAppBindingId(appId)))
 );
 
-export function BindingManager() {
+export function BindingManager({ initialCharacterId, embedded = false }: { initialCharacterId?: string; embedded?: boolean } = {}) {
     const { setSubpageTitle, setOverrideBack } = useContext(SettingsContext);
 
     const [config, setConfig] = useState<BindingConfig>({ globalDefaults: {}, characterBindings: [] });
@@ -119,8 +119,8 @@ export function BindingManager() {
     const [identities, setIdentities] = useState<UserIdentity[]>([]);
     const [customApps, setCustomApps] = useState<InstalledCustomApp[]>([]);
 
-    const [level, setLevel] = useState<Level>("global");
-    const [selectedCharId, setSelectedCharId] = useState<string>("");
+    const [level, setLevel] = useState<Level>(initialCharacterId ? "character" : "global");
+    const [selectedCharId, setSelectedCharId] = useState<string>(initialCharacterId ?? "");
     const [selectedAppId, setSelectedAppId] = useState<string | null>(null);
     const [activeGlobalSheetField, setActiveGlobalSheetField] = useState<BindingField | null>(null);
     const [activeSlotSheetField, setActiveSlotSheetField] = useState<BindingField | null>(null);
@@ -171,7 +171,7 @@ export function BindingManager() {
 
     // Auto-clean stale binding IDs when resource lists change
     useEffect(() => {
-        if (!isLoaded) return;
+        if (!isLoaded || embedded) return;
         const validSets = {
             api: new Set(apiConfigs.map(c => c.id)),
             voice: new Set(voiceConfigs.map(c => c.id)),
@@ -252,7 +252,7 @@ export function BindingManager() {
             }
             return prev;
         });
-    }, [isLoaded, apiConfigs, voiceConfigs, presets, worldBooks, regexes, identities]);
+    }, [isLoaded, embedded, apiConfigs, voiceConfigs, presets, worldBooks, regexes, identities]);
 
     // Navigation management
     useEffect(() => {
@@ -262,7 +262,7 @@ export function BindingManager() {
         } else if (level === "character") {
             const charName = characters.find(c => c.id === selectedCharId)?.name || "角色";
             setSubpageTitle(`${charName} 的绑定`);
-            setOverrideBack(() => () => {
+            setOverrideBack(initialCharacterId ? null : () => () => {
                 setLevel("global");
                 setSelectedCharId("");
             });
@@ -275,7 +275,7 @@ export function BindingManager() {
                 setSelectedAppId(null);
             });
         }
-    }, [level, selectedCharId, selectedAppId, characters, customApps, setSubpageTitle, setOverrideBack]);
+    }, [level, selectedCharId, selectedAppId, characters, customApps, setSubpageTitle, setOverrideBack, initialCharacterId]);
 
     const persist = (newConfig: BindingConfig) => {
         setConfig(newConfig);
@@ -965,6 +965,8 @@ export function BindingManager() {
         );
     };
 
+    if (!isLoaded) return <div className="text-center py-8 text-[var(--c-icon)]">正在加载配置…</div>;
+
     return (
         <div className="flex flex-col gap-[24px]">
             {/* Level 1: Global defaults + character action */}
@@ -972,20 +974,21 @@ export function BindingManager() {
                 <>
                     <section className="flex flex-col gap-3">
                         <div className="flex items-center justify-between gap-3">
-                            <p className="settings-menu-section-title min-w-0">Global Defaults</p>
-                            <button
+                            <p className="settings-menu-section-title min-w-0">{embedded ? "全局默认配置" : "Global Defaults"}</p>
+                            {!embedded && <button
                                 type="button"
                                 onClick={() => setShowCharacterPicker(true)}
                                 className="inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-[18px] bg-black px-3 text-[calc(11px*var(--app-text-scale,1))] font-bold text-white shadow-sm transition-all hover:bg-gray-800 hover:shadow-md active:scale-95 focus:outline-none"
                             >
                                 <UserPlus size={14} strokeWidth={1.8} />
                                 为角色配置专属绑定
-                            </button>
+                            </button>}
                         </div>
+                        {embedded && <p className="text-sm text-[var(--c-icon)]">群聊共用全局默认配置；修改也会影响其他继承全局的会话。</p>}
                         {renderGlobalSlotCards()}
                     </section>
 
-                    <section className="flex flex-col gap-3">
+                    {!embedded && <section className="flex flex-col gap-3">
                         <p className="settings-menu-section-title">Auxiliary API</p>
                         <div className="flex flex-col gap-3">
                             {renderAuxSelect("memorySummaryApiConfigId", "记忆总结 API")}
@@ -994,7 +997,7 @@ export function BindingManager() {
                             {renderAuxSelect("qaApiConfigId", "工坊 API")}
                             {renderAuxSelect("reasoningTranslateApiConfigId", "思维链翻译 API")}
                         </div>
-                    </section>
+                    </section>}
                 </>
             )}
             {renderGlobalPickerSheet()}
@@ -1006,7 +1009,8 @@ export function BindingManager() {
             {level === "character" && (
                 <>
                     <section className="flex flex-col gap-3">
-                        <p className="settings-menu-section-title">Character Defaults</p>
+                        <p className="settings-menu-section-title">{embedded ? "角色默认绑定" : "Character Defaults"}</p>
+                        {embedded && <p className="text-sm text-[var(--c-icon)]">角色默认绑定适用于该角色的各个会话；单独的应用绑定优先。</p>}
                         {renderCharacterSlotCards()}
                     </section>
 

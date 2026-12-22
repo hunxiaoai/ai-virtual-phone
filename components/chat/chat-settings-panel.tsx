@@ -35,7 +35,10 @@ import {
 import { clearChatOfflineTurns, normalizeOfflineSummaryMode, type OfflineSummaryMode } from "@/lib/chat-offline-storage";
 import { removeChatSessionCompletely } from "@/lib/chat-session-remove";
 import { triggerDeleteFriendReaction } from "@/lib/friend-request-engine";
-import { loadCharacters } from "@/lib/character-storage";
+import { loadCharacters, saveCharacters } from "@/lib/character-storage";
+import { CHAT_AVATAR_UPDATED_EVENT, prepareChatAvatar, replaceCharacterAvatar } from "@/lib/chat-avatar";
+import { BindingManager } from "@/components/settings/binding-manager";
+import { SettingsContext } from "@/components/phone-settings-app";
 import { isAgentComputerConfigured } from "@/lib/agent-computer";
 import { CharacterComputerPage } from "./character-computer-page";
 import { resolveUserIdentity, loadBindingConfig, loadPresets, resolveBinding } from "@/lib/settings-storage";
@@ -283,6 +286,19 @@ function ChatInfoIcon({ icon: Icon, color }: { icon: LucideIcon; color: string }
     );
 }
 
+function ChatBindingPage({ characterId, onBack }: { characterId?: string; onBack: () => void }) {
+    const [title, setSubpageTitle] = useState<string | null>(null);
+    const [overrideBack, setOverrideBack] = useState<(() => void) | null>(null);
+    const context = useMemo(() => ({ setSubpageTitle, setOverrideBack, setSubpageRightAction: () => {} }), []);
+    return (
+        <SettingsContext.Provider value={context}>
+            <PageShell title={title || "群聊共用配置"} onBack={overrideBack ?? onBack} className="absolute inset-0 z-[100]">
+                <div className="page-menu px-4 py-4"><BindingManager initialCharacterId={characterId} embedded /></div>
+            </PageShell>
+        </SettingsContext.Provider>
+    );
+}
+
 export function ChatSettingsPanel({
     session,
     onClose,
@@ -293,6 +309,27 @@ export function ChatSettingsPanel({
     onOfflineHistoryCleared,
     offlineHistoryBusy = false,
 }: ChatSettingsPanelProps) {
+    const [bindingTarget, setBindingTarget] = useState<{ characterId?: string } | null>(null);
+    const [avatarBusy, setAvatarBusy] = useState(false);
+    const [avatarNotice, setAvatarNotice] = useState("");
+    const avatarInputRef = useRef<HTMLInputElement | null>(null);
+    const avatarTargetRef = useRef<string | null>(null);
+    const changeAvatar = async (file: File, targetId: string) => {
+        setAvatarBusy(true);
+        setAvatarNotice("");
+        try {
+            const avatar = await prepareChatAvatar(file);
+            const latest = loadCharacters();
+            if (!latest.some(c => c.id === targetId)) throw new Error("角色已不存在");
+            saveCharacters(replaceCharacterAvatar(latest, targetId, avatar));
+            window.dispatchEvent(new CustomEvent(CHAT_AVATAR_UPDATED_EVENT));
+            setAvatarNotice("头像已更新");
+        } catch (error) {
+            setAvatarNotice(error instanceof Error ? error.message : "头像更新失败");
+        } finally {
+            setAvatarBusy(false);
+        }
+    };
     const [backgroundImage, setBackgroundImage] = useState<string>(session.backgroundImage || "");
     const [alias, setAlias] = useState<string>(session.alias || "");
     const [videoBackground, setVideoBackground] = useState<string>(session.videoBackground || "");
@@ -356,7 +393,7 @@ export function ChatSettingsPanel({
             const preset = (slot.presetId ? presets.find(item => item.id === slot.presetId) : null) ?? presets.find(item => item.builtIn) ?? null;
             return !!preset && presetSupportsStatusRegion(preset.prompts.map(item => item.content));
         } catch { return false; }
-    }, [session.isGroup, session.contactId]);
+    }, [session.isGroup, session.contactId, bindingTarget]);
     const saveStatusRegion = (next: StatusRegionConfig) => {
         setStatusRegion(next);
         saveStatusRegionConfig(session.id, next);
@@ -527,7 +564,7 @@ export function ChatSettingsPanel({
     const groupChars = session.isGroup
         ? (session.participantIds || []).map(id => characters.find(c => c.id === id)).filter(Boolean)
         : [];
-    const userIdentity = resolveUserIdentity(undefined, session.isGroup ? "group_chat" : "chat");
+    const userIdentity = resolveUserIdentity(session.isGroup ? undefined : session.contactId, session.isGroup ? "group_chat" : "chat");
 
     // ── Group member management ──
     const [, setRosterVersion] = useState(0); // bump to re-render after admin actions
@@ -828,6 +865,8 @@ export function ChatSettingsPanel({
     const searchMode = submittedSearchQuery.trim().length > 0;
     const displayedSearchMessages = searchMode ? searchResults : searchHistoryMessages;
 
+    if (bindingTarget) return <ChatBindingPage key={bindingTarget.characterId ?? "global"} characterId={bindingTarget.characterId} onBack={() => setBindingTarget(null)} />;
+
     return (
         <PageShell title="聊天信息" onBack={onClose} className="absolute inset-0 z-[100]">
             <div className="page-menu chat-info-menu">
@@ -856,6 +895,40 @@ export function ChatSettingsPanel({
                             <div className="menu-right"><ChevronRight size={16} /></div>
                         </button>
                     )}
+                </div>
+
+                <div className="menu-group">
+                    {session.isGroup && (
+                        <button type="button" className="menu-item" onClick={() => setBindingTarget({})}>
+                            <ChatInfoIcon icon={Code} color={BINDING_ACCENTS.api} />
+                            <div className="menu-label-group"><span className="menu-label">群聊共用配置</span><span className="menu-desc">使用全局默认绑定</span></div>
+                            <div className="menu-right"><ChevronRight size={16} /></div>
+                        </button>
+                    )}
+                    {(session.isGroup ? groupChars : [character]).map(c => c && (
+                        <div key={c.id}>
+                            <button type="button" className="menu-item" onClick={() => setBindingTarget({ characterId: c.id })}>
+                                <ChatInfoIcon icon={Code} color={BINDING_ACCENTS.preset} />
+                                <div className="menu-label-group"><span className="menu-label">{session.isGroup ? c.name + " · 配置绑定" : "配置绑定"}</span><span className="menu-desc">API、音色、预设、世界书、正则、身份</span></div>
+                                <div className="menu-right"><ChevronRight size={16} /></div>
+                            </button>
+                            <button type="button" className="menu-item" disabled={avatarBusy} onClick={() => { avatarTargetRef.current = c.id; avatarInputRef.current?.click(); }}>
+                                <ChatInfoIcon icon={ImageIcon} color={BINDING_ACCENTS.voice} />
+                                <div className="menu-label-group"><span className="menu-label">{session.isGroup ? c.name + " · 更换头像" : "更换角色头像"}</span><span className="menu-desc">{avatarBusy ? "正在处理图片…" : "同步至该角色的所有会话"}</span></div>
+                                <div className="menu-right">
+                                    <span className="w-8 h-8 rounded-full overflow-hidden bg-[var(--c-input)] flex items-center justify-center">{c.avatar ? <img src={c.avatar} className="w-full h-full object-cover" alt="" /> : <ChatFallbackAvatar />}</span>
+                                    <ChevronRight size={16} />
+                                </div>
+                            </button>
+                        </div>
+                    ))}
+                    <input ref={avatarInputRef} type="file" accept="image/*" hidden onChange={e => {
+                        const file = e.currentTarget.files?.[0];
+                        e.currentTarget.value = "";
+                        const target = avatarTargetRef.current;
+                        if (file && target && !avatarBusy) void changeAvatar(file, target);
+                    }} />
+                    {avatarNotice && <p role="status" className="px-4 py-2 text-sm text-[var(--c-icon)]">{avatarNotice}</p>}
                 </div>
 
                 {/* Group member management */}
