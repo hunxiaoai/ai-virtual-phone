@@ -88,7 +88,10 @@ export function SideStoryPanel({ onClose }: { onClose: () => void }) {
 
     return (
         <section className="flex h-full min-h-0 flex-col" style={{background: "var(--c-bg, var(--c-card))", color: "var(--c-text)", paddingBottom: "var(--chat-tabbar-height, 68px)"}}>
-            <header className="flex items-center gap-3 px-4 py-3 border-b border-[var(--c-card-border)]">
+            <header
+                className="flex shrink-0 items-center gap-3 px-4 py-3 border-b border-[var(--c-card-border)]"
+                style={{ paddingTop: "calc(var(--page-header-safe-top, 48px) + 12px)" }}
+            >
                 <button aria-label="返回" disabled={busy} onClick={back}><ArrowLeft size={22} /></button>
                 <div className="min-w-0 flex-1">
                     <h2 className="truncate text-base font-semibold">{active?.title ?? (creating ? "新建番外" : "独立番外")}</h2>
