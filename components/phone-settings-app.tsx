@@ -9,6 +9,7 @@ import { changeAccountPassword } from "@/lib/account-client";
 import { ApiSettings } from "./settings/api-settings";
 import { VoiceSettings } from "./settings/voice-settings";
 import { ImageGenerationSettings } from "./settings/image-generation-settings";
+import { ThoughtSchemeManager } from "./settings/thought-scheme-manager";
 import { PresetManager } from "./settings/preset-manager";
 import { WorldBookManager } from "./settings/worldbook-manager";
 import { RegexManager } from "./settings/regex-manager";
@@ -47,6 +48,7 @@ type SubPage =
     | "voice"
     | "imageGeneration"
     | "presets"
+    | "thoughtSchemes"
     | "worldbook"
     | "regex"
     | "data"
@@ -67,6 +69,7 @@ const SETTINGS_MENU = [
     { id: "worldbook", icon: Globe, label: "世界书", desc: "世界观设定", iconColor: BINDING_ACCENTS.worldBook , glass: "worldbook" },
     { id: "regex", icon: Database, label: "正则规则", desc: "文本替换", iconColor: BINDING_ACCENTS.regex , glass: "regex" },
     { id: "data", icon: Layers, label: "数据管理", desc: "导入导出", iconColor: BINDING_ACCENTS.api , glass: "data" },
+    { id: "thoughtSchemes", icon: MessageSquare, label: "心声方案", desc: "自定义栏目、生成规则与方案管理", iconColor: BINDING_ACCENTS.preset, glass: "" },
     { id: "binding", icon: Link2, label: "配置绑定", desc: "管理全局默认、角色与应用的配置绑定关系", iconColor: BINDING_ACCENTS.identity , glass: "binding" },
     { id: "cloud", icon: CloudUpload, label: "云服务部署", desc: "备份 / 微信 / 推送一站配置", iconColor: BINDING_ACCENTS.api , glass: "" },
     { id: "weixin", icon: MessageSquare, label: "微信接入", desc: "iLink Bot", iconColor: CONTENT_APP_ACCENTS.chat , glass: "weixin" },
@@ -296,6 +299,17 @@ export function PhoneSettingsApp({ onClose, onNotice }: SettingsPageProps) {
         onClick: () => setCurrentPage("binding"),
     };
 
+    const thoughtSchemeItem = SETTINGS_MENU.find(i => i.id === "thoughtSchemes")!;
+    const thoughtSchemeFeaturedItem: FeaturedCardItem = {
+        id: thoughtSchemeItem.id,
+        icon: thoughtSchemeItem.icon,
+        label: thoughtSchemeItem.label,
+        desc: thoughtSchemeItem.desc,
+        iconColor: thoughtSchemeItem.iconColor,
+        glassIcon: thoughtSchemeItem.glass,
+        onClick: () => setCurrentPage("thoughtSchemes"),
+    };
+
     const renderSubPage = () => {
         switch (currentPage) {
             case "api":
@@ -304,6 +318,8 @@ export function PhoneSettingsApp({ onClose, onNotice }: SettingsPageProps) {
                 return <VoiceSettings />;
             case "imageGeneration":
                 return <ImageGenerationSettings />;
+            case "thoughtSchemes":
+                return <ThoughtSchemeManager onNotice={onNotice} />;
             case "presets":
                 return <PresetManager isActive />;
             case "worldbook":
@@ -406,6 +422,7 @@ export function PhoneSettingsApp({ onClose, onNotice }: SettingsPageProps) {
                                     items={SETTINGS_MENU.filter(item => ["presets", "worldbook", "regex", "data"].includes(item.id)).map(makeCardItem)}
                                 />
                                 <FeaturedCard item={bindingFeaturedItem} />
+                                <FeaturedCard item={thoughtSchemeFeaturedItem} />
                             </div>
                         </div>
                         <div className="settings-image-generation-section">
