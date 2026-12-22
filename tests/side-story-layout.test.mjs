@@ -16,3 +16,8 @@ test('side-story list, create and detail share a non-shrinking header below the 
     assert.match(header, /creating \? "新建番外" : "独立番外"/);
     assert.ok(panel.indexOf('{active ? <>', end) > end);
 });
+
+test('side-story composer lets the input shrink without wrapping action labels', () => {
+    assert.match(panel, /<textarea className=\{field \+ " min-w-0 flex-1"\}/);
+    assert.equal(panel.match(/className=\{action \+ " shrink-0 whitespace-nowrap"\}/g)?.length, 2);
+});

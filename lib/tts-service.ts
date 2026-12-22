@@ -2,6 +2,7 @@
 
 import type { VoiceApiConfig, ContentAppId } from "./settings-types";
 import { loadVoiceConfigs, loadBindingConfig, resolveBinding } from "./settings-storage";
+import { applyCharacterVoiceOverride } from "./character-voice";
 
 export type VoiceApiConfigResolved = VoiceApiConfig;
 
@@ -15,7 +16,8 @@ export function resolveVoiceConfig(characterId: string, appId?: ContentAppId): V
     if (!slot.voiceConfigId) return null;
 
     const configs = loadVoiceConfigs();
-    return configs.find(c => c.id === slot.voiceConfigId) || null;
+    const config = configs.find(c => c.id === slot.voiceConfigId);
+    return config ? applyCharacterVoiceOverride(config, bindings, characterId) : null;
 }
 
 /**

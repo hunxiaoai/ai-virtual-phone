@@ -67,6 +67,7 @@ import { generateImageFromConfiguredApi } from "./image-generation-service";
 import { getThemeAssetDataUrl, saveThemeAssetFromBlob } from "./theme-storage";
 import type { ThemeAssetType } from "./theme-types";
 import { synthesizeSpeech } from "./tts-service";
+import { applyCharacterVoiceOverride } from "./character-voice";
 import {
   formatWalletAmount,
   getWalletBalance,
@@ -1012,7 +1013,7 @@ export function readCustomAppVoiceProfiles(app: InstalledCustomApp, record: Reco
   const characterId = cleanText(record.characterId, 160);
   const selected = resolveCustomAppVoiceConfig(app, record);
   return {
-    selected: selected ? serializeVoiceConfig(selected) : null,
+    selected: selected ? serializeVoiceConfig(applyCharacterVoiceOverride(selected, loadBindingConfig(), characterId)) : null,
     profiles: loadVoiceConfigs().map(serializeVoiceConfig),
     characterId: characterId || undefined,
   };
@@ -1025,7 +1026,8 @@ export async function synthesizeCustomAppSpeech(app: InstalledCustomApp, record:
   if (!config) throw new Error("未找到可用语音配置。");
   if (config.enableTTS === false) throw new Error("当前语音配置未启用 TTS。");
   const overrideVoice = cleanText(record.voiceId ?? record.voice, 160);
-  const voiceConfig = overrideVoice ? { ...config, defaultVoice: overrideVoice } : config;
+  const characterConfig = applyCharacterVoiceOverride(config, loadBindingConfig(), cleanText(record.characterId, 160));
+  const voiceConfig = overrideVoice ? { ...characterConfig, defaultVoice: overrideVoice } : characterConfig;
   const emotion = cleanText(record.emotion, 30) || undefined;
   const blob = await synthesizeSpeech(text, voiceConfig, { emotion });
   if (!blob) throw new Error("语音合成未返回音频。");

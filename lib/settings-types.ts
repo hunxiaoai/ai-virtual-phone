@@ -298,6 +298,8 @@ export type BindingSlot = {
 // Character binding: character defaults + per-app overrides
 export type CharacterBinding = {
     characterId: string;
+    /** Independent voice IDs keyed by VoiceApiConfig.id; no API credentials are duplicated. */
+    voiceOverrides?: Record<string, string>;
     defaults: BindingSlot;
     appOverrides: Partial<Record<string, BindingSlot>>;
 };

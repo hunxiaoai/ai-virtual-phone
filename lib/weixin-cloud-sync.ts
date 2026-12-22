@@ -15,6 +15,7 @@ import {
 } from "./chat-storage";
 import { loadCharacters } from "./character-storage";
 import type { Character } from "./character-types";
+import { applyCharacterVoiceOverride } from "./character-voice";
 import {
   loadApiConfigs,
   loadBindingConfig,
@@ -634,9 +635,10 @@ export async function buildWeixinCloudRuntimeSnapshot(
     : undefined;
   if (!apiConfig) throw new Error(`角色「${character.name}」没有绑定可用于聊天的 API 配置。`);
 
-  const voiceConfig = bindingSlot.voiceConfigId
+  const boundVoiceConfig = bindingSlot.voiceConfigId
     ? loadVoiceConfigs().find(item => item.id === bindingSlot.voiceConfigId) ?? null
     : null;
+  const voiceConfig = boundVoiceConfig ? applyCharacterVoiceOverride(boundVoiceConfig, bindings, character.id) : null;
 
   const presets = loadPresets();
   const preset = bindingSlot.presetId

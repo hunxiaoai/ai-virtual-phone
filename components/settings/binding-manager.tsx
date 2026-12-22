@@ -1,6 +1,8 @@
 "use client";
 
 import { useState, useEffect, useContext, type CSSProperties } from "react";
+import { CharacterVoiceSettings } from "./character-voice-settings";
+import { setCharacterVoiceOverride } from "@/lib/character-voice";
 import {
     Asterisk,
     BookOpen,
@@ -50,6 +52,7 @@ import {
     saveBindingConfig,
     getCharacterBinding,
     setCharacterBinding,
+    resolveBinding,
     loadApiConfigs,
     loadVoiceConfigs,
     loadPresets,
@@ -222,7 +225,9 @@ export function BindingManager() {
                     if (oChanged) dirty = true;
                     newOverrides[k] = cleaned;
                 }
-                return { ...b, defaults, appOverrides: newOverrides };
+                const voiceOverrides = Object.fromEntries(Object.entries(b.voiceOverrides ?? {}).filter(([id]) => validSets.voice.has(id)));
+                if (Object.keys(voiceOverrides).length !== Object.keys(b.voiceOverrides ?? {}).length) dirty = true;
+                return { ...b, defaults, appOverrides: newOverrides, voiceOverrides };
             });
             const next: BindingConfig = { ...prev, globalDefaults: gd, appDefaults: newAppDefaults, characterBindings: newBindings };
             if (prev.memorySummaryApiConfigId && !validSets.api.has(prev.memorySummaryApiConfigId)) {
@@ -376,6 +381,7 @@ export function BindingManager() {
         return Boolean(
             binding.defaults.apiConfigId ||
             binding.defaults.voiceConfigId ||
+            Object.keys(binding.voiceOverrides ?? {}).length > 0 ||
             binding.defaults.presetId ||
             binding.defaults.userIdentityId ||
             (binding.defaults.worldBookIds && binding.defaults.worldBookIds.length > 0) ||
@@ -1003,6 +1009,18 @@ export function BindingManager() {
                         <p className="settings-menu-section-title">Character Defaults</p>
                         {renderCharacterSlotCards()}
                     </section>
+
+                    <CharacterVoiceSettings
+                        key={selectedCharId + ":" + (resolveBinding(config, selectedCharId, "chat").voiceConfigId ?? "")}
+                        characterName={characters.find(c => c.id === selectedCharId)?.name || "角色"}
+                        configs={voiceConfigs}
+                        activeConfigId={resolveBinding(config, selectedCharId, "chat").voiceConfigId}
+                        overrides={getCharacterBinding(config, selectedCharId).voiceOverrides ?? {}}
+                        onSave={(voiceConfigId, voiceId) => {
+                            const binding = getCharacterBinding(config, selectedCharId);
+                            persist(setCharacterBinding(config, setCharacterVoiceOverride(binding, voiceConfigId, voiceId)));
+                        }}
+                    />
 
                     <section className="flex flex-col gap-3">
                         <p className="settings-menu-section-title">App Bindings</p>

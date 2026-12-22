@@ -112,8 +112,8 @@ export function SideStoryPanel({ onClose }: { onClose: () => void }) {
                     {!active.turns.length && <p className="text-center py-8 text-sm opacity-60">输入第一句话，开始独立剧情。</p>}
                 </div>
                 <form className="flex items-end gap-2 p-3 border-t border-[var(--c-card-border)]" onSubmit={e => {e.preventDefault(); void send();}}>
-                    <textarea className={field} rows={2} maxLength={8000} value={draft} disabled={busy} onChange={e=>setDraft(e.target.value)} placeholder="在番外中说些什么…" />
-                    {busy ? <button type="button" className={action} onClick={()=>controller.current?.abort()}>停止</button> : <button className={action} disabled={!draft.trim()} type="submit">发送</button>}
+                    <textarea className={field + " min-w-0 flex-1"} rows={2} maxLength={8000} value={draft} disabled={busy} onChange={e=>setDraft(e.target.value)} placeholder="在番外中说些什么…" />
+                    {busy ? <button type="button" className={action + " shrink-0 whitespace-nowrap"} onClick={()=>controller.current?.abort()}>停止</button> : <button className={action + " shrink-0 whitespace-nowrap"} disabled={!draft.trim()} type="submit">发送</button>}
                 </form>
             </> : creating ? <form className="flex-1 overflow-y-auto p-4 space-y-4" onSubmit={e=>{e.preventDefault(); void create();}}>
                 <label className="block text-sm">选择角色所在会话
