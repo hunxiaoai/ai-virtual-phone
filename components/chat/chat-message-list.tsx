@@ -12,6 +12,8 @@ import { clearRequestsForCharacter, dispatchFriendRequestUpdated } from "@/lib/f
 import { UserProfilePanel } from "./user-profile-panel";
 import { PageShell } from "@/components/ui/page-shell";
 import { GroupCreateModal } from "./group-create-modal";
+import { ChatWorldSelector, useChatWorldFilter } from "./chat-world-selector";
+import { ALL_CHAT_WORLDS, MIXED_CHAT_WORLD, getChatSessionWorldId, matchesChatWorld, type CharacterWorldIndex } from "@/lib/role-memory-scope";
 import { formatChatUiTime } from "@/lib/chat-time";
 import { getChatOfflineTurnPreview, getLastChatOfflineTurn } from "@/lib/chat-offline-storage";
 import { kvSet } from "@/lib/kv-db";
@@ -81,6 +83,7 @@ type ChatMessageListProps = {
 
 export function ChatMessageList({ onCloseApp, activeSession, onSelectSession, onSelectMascot }: ChatMessageListProps) {
     const [sessions, setSessions] = useState<ChatSession[]>([]);
+    const worldFilter = useChatWorldFilter();
     const [listFilter, setListFilter] = useState("");
     const [listTab, setListTab] = useState<"all" | "private" | "group">("all");
     const [showPlusMenu, setShowPlusMenu] = useState(false);
@@ -221,6 +224,7 @@ export function ChatMessageList({ onCloseApp, activeSession, onSelectSession, on
                     <div className="flex items-center justify-between mb-4 mt-2">
                         <span className="ts-28 font-bold text-[var(--c-text-title)]">Chats</span>
                     </div>
+                    <ChatWorldSelector {...worldFilter} />
                     <div className="chat-search-bar">
                         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="var(--c-icon)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
                         <input
@@ -248,12 +252,13 @@ export function ChatMessageList({ onCloseApp, activeSession, onSelectSession, on
                             const contactIds = new Set(loadChatContacts().map(c => c.characterId));
                             const allChars = loadCharacters();
                             const keyword = listFilter.trim().toLowerCase();
-                            const showMascot = mascotSettings.chatEnabled
+                            const showMascot = worldFilter.selected === ALL_CHAT_WORLDS && mascotSettings.chatEnabled
                                 && listTab !== "group"
                                 && (!keyword || (mascotSettings.nickname || "AI助手").toLowerCase().includes(keyword));
                             const regularItems = [...sessions]
                             .filter(s => {
                                 if (!(s.isGroup || contactIds.has(s.contactId))) return false;
+                                if (worldFilter.selected !== ALL_CHAT_WORLDS && getChatSessionWorldId(s, worldFilter.index) !== worldFilter.selected) return false;
                                 if (!hasSessionListContent(s.id)) return false;
                                 if (listTab === "private" && s.isGroup) return false;
                                 if (listTab === "group" && !s.isGroup) return false;
@@ -271,7 +276,7 @@ export function ChatMessageList({ onCloseApp, activeSession, onSelectSession, on
                             })
                             .map(s => (
                                 <div key={s.id}>
-                                    <SessionItem session={s} onSelect={() => onSelectSession(s)} isPinned={!!s.isPinned} />
+                                    <SessionItem session={s} onSelect={() => onSelectSession(s)} isPinned={!!s.isPinned} mixedWorld={worldFilter.worlds.length > 0 && getChatSessionWorldId(s, worldFilter.index) === MIXED_CHAT_WORLD} />
                                 </div>
                             ));
                             if (!showMascot && regularItems.length === 0) {
@@ -332,7 +337,7 @@ export function ChatMessageList({ onCloseApp, activeSession, onSelectSession, on
                                         className="menu-item"
                                         onClick={() => {
                                             const chars = loadCharacters();
-                                            const found = chars.find(c => c.wechatID === searchQuery.trim() || c.id === searchQuery.trim());
+                                            const found = chars.find(c => matchesChatWorld(c.id, worldFilter.selected, worldFilter.index) && (c.wechatID === searchQuery.trim() || c.id === searchQuery.trim()));
                                             setSearchResult(found || null);
                                         }}
                                     >
@@ -349,7 +354,7 @@ export function ChatMessageList({ onCloseApp, activeSession, onSelectSession, on
                             {/* 备选：已有角色卡但还不在联系人里，点击直接填入号码 */}
                             {(() => {
                                 const contactIds = new Set(loadChatContacts().map(c => c.characterId));
-                                const candidates = loadCharacters().filter(c => !contactIds.has(c.id));
+                                const candidates = loadCharacters().filter(c => !contactIds.has(c.id) && matchesChatWorld(c.id, worldFilter.selected, worldFilter.index));
                                 if (candidates.length === 0 && mascotSettings.chatEnabled) return null;
                                 return (
                                     <div className="menu-group" style={{ marginTop: 12 }}>
@@ -533,6 +538,8 @@ export function ChatMessageList({ onCloseApp, activeSession, onSelectSession, on
             {/* Contact Picker */}
             {showContactPicker && (
                 <ContactPicker
+                    worldId={worldFilter.selected}
+                    worldIndex={worldFilter.index}
                     onClose={() => setShowContactPicker(false)}
                     onSelect={(charId) => {
                         const session = createOrGetSession(charId);
@@ -546,6 +553,7 @@ export function ChatMessageList({ onCloseApp, activeSession, onSelectSession, on
             {/* Group Create Modal */}
             {showGroupCreate && (
                 <GroupCreateModal
+                    worldId={worldFilter.selected}
                     onClose={() => setShowGroupCreate(false)}
                     onCreate={(groupName, participantIds, isSpectator) => {
                         const newSession = createGroupSession(groupName, participantIds, { isSpectator });
@@ -624,8 +632,8 @@ function MascotSessionItem({
     );
 }
 
-function ContactPicker({ onClose, onSelect }: { onClose: () => void; onSelect: (charId: string) => void }) {
-    const contacts = loadChatContacts();
+function ContactPicker({ onClose, onSelect, worldId, worldIndex }: { onClose: () => void; onSelect: (charId: string) => void; worldId: string; worldIndex: CharacterWorldIndex }) {
+    const contacts = loadChatContacts().filter(c => matchesChatWorld(c.characterId, worldId, worldIndex));
     const chars = loadCharacters();
 
     const enrichedContacts = contacts
@@ -663,7 +671,7 @@ function ContactPicker({ onClose, onSelect }: { onClose: () => void; onSelect: (
     );
 }
 
-function SessionItem({ session, onSelect, isPinned }: { session: ChatSession, onSelect: () => void, isPinned?: boolean }) {
+function SessionItem({ session, onSelect, isPinned, mixedWorld }: { session: ChatSession, onSelect: () => void, isPinned?: boolean, mixedWorld?: boolean }) {
     const chars = loadCharacters();
     const character = chars.find(c => c.id === session.contactId);
     const lastVisibleMessage = getLastVisibleSessionMessage(session.id);
@@ -729,7 +737,7 @@ function SessionItem({ session, onSelect, isPinned }: { session: ChatSession, on
                 </div>
                 <div className="flex justify-between items-center gap-2">
                     <span className="ts-13 text-[var(--c-text)] opacity-80 truncate font-normal">
-                        {preview || getLastNonEmptyPreview(session.id)}
+                        {mixedWorld ? "跨世界 · 待整理（历史保留）" : (preview || getLastNonEmptyPreview(session.id))}
                     </span>
                 </div>
             </div>

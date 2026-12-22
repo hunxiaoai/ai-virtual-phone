@@ -7,29 +7,38 @@ import { resolveUserIdentity } from "@/lib/settings-storage";
 import { Character } from "@/lib/character-types";
 import { Input } from "@/components/ui/form";
 import { ChatFallbackAvatar } from "./chat-fallback-avatar";
+import { loadCharacterWorldGroups } from "@/lib/character-world-storage";
+import { ALL_CHAT_WORLDS, buildCharacterWorldIndex, getRosterWorldId, matchesChatWorld } from "@/lib/role-memory-scope";
 
 type GroupCreateModalProps = {
+    worldId?: string;
     onClose: () => void;
     onCreate: (groupName: string, participantIds: string[], isSpectator: boolean) => void;
 };
 
-export function GroupCreateModal({ onClose, onCreate }: GroupCreateModalProps) {
+export function GroupCreateModal({ onClose, onCreate, worldId = ALL_CHAT_WORLDS }: GroupCreateModalProps) {
     const [step, setStep] = useState<"pick" | "name">("pick");
     const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
     const [groupName, setGroupName] = useState("");
     const [isSpectator, setIsSpectator] = useState(false);
+    const [error, setError] = useState("");
+    const worlds = loadCharacterWorldGroups();
+    const worldIndex = buildCharacterWorldIndex(worlds);
+    const chosenWorld = selectedIds.size ? getRosterWorldId([...selectedIds], worldIndex) : null;
+    const currentWorld = chosenWorld || worldId;
 
     const contacts = loadChatContacts();
     const chars = loadCharacters();
 
     const enriched = contacts
         .map(c => ({ ...c, char: chars.find(ch => ch.id === c.characterId) }))
-        .filter(c => c.char) as (typeof contacts[number] & { char: Character })[];
+        .filter(c => c.char && matchesChatWorld(c.characterId, currentWorld, worldIndex)) as (typeof contacts[number] & { char: Character })[];
 
     const toggle = (id: string) => {
         setSelectedIds(prev => {
             const next = new Set(prev);
-            if (next.has(id)) next.delete(id); else next.add(id);
+            if (next.has(id)) next.delete(id);
+            else if (getRosterWorldId([...next, id], worldIndex)) next.add(id);
             return next;
         });
     };
@@ -49,6 +58,7 @@ export function GroupCreateModal({ onClose, onCreate }: GroupCreateModalProps) {
                 {step === "pick" ? (
                     <>
                         <span className="modal-header-title">选择群成员</span>
+                        <span className="menu-desc">{worlds.find(world => world.id === currentWorld)?.name || "选择首位角色后，仅显示同世界联系人"}</span>
                         {enriched.length === 0 ? (
                             <span className="menu-desc">暂无联系人，请先添加好友</span>
                         ) : (
@@ -127,6 +137,7 @@ export function GroupCreateModal({ onClose, onCreate }: GroupCreateModalProps) {
                                 <span className="block ts-12 text-[var(--c-icon)]">只围观他们自己聊天，你不能发言，群主是第一位成员</span>
                             </span>
                         </label>
+                        {error && <p className="text-red-500 ts-12" role="alert">{error}</p>}
                         <div className="flex gap-2 w-full">
                             <button
                                 onClick={() => setStep("pick")}
@@ -135,7 +146,10 @@ export function GroupCreateModal({ onClose, onCreate }: GroupCreateModalProps) {
                                 返回
                             </button>
                             <button
-                                onClick={() => onCreate(groupName.trim() || defaultName, [...selectedIds], isSpectator)}
+                                onClick={() => {
+                                    try { onCreate(groupName.trim() || defaultName, [...selectedIds], isSpectator); }
+                                    catch (err) { setError(err instanceof Error ? err.message : "创建群聊失败"); }
+                                }}
                                 className="ui-btn ui-btn-success flex-1"
                             >
                                 创建

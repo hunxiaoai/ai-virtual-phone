@@ -63,6 +63,38 @@ type GroupMemorySession = {
 };
 type GroupMemoryRecord = { groupMemoryParticipantIds?: readonly string[] };
 
+export type CharacterWorldIndex = ReadonlyMap<string, string>;
+export const ALL_CHAT_WORLDS = "__all_worlds__";
+export const MIXED_CHAT_WORLD = "__mixed_worlds__";
+
+export function buildCharacterWorldIndex(groups: readonly { id: string; memberIds: readonly string[] }[]): Map<string, string> {
+    return new Map(groups.flatMap(group => group.memberIds.map(id => [id, group.id] as const)));
+}
+
+export function getRosterWorldId(ids: readonly string[], index: CharacterWorldIndex): string | null {
+    if (ids.length === 0) return null;
+    const world = index.get(ids[0]);
+    return world && ids.every(id => index.get(id) === world) ? world : null;
+}
+
+export function getChatSessionWorldId(session: GroupMemorySession & { contactId: string }, index: CharacterWorldIndex): string {
+    return getRosterWorldId(session.isGroup ? session.participantIds ?? [] : [session.contactId], index) ?? MIXED_CHAT_WORLD;
+}
+
+export function matchesChatWorld(id: string, selected: string, index: CharacterWorldIndex): boolean {
+    return selected === ALL_CHAT_WORLDS || index.get(id) === selected;
+}
+
+export function canGroupEventCrossWorldBoundary(session: GroupMemorySession | undefined, event: GroupMemoryRecord, index: CharacterWorldIndex, viewers: readonly string[]): boolean {
+    const viewerWorld = getRosterWorldId(viewers, index);
+    if (!viewerWorld) return false;
+    if (session?.isGroup && getRosterWorldId(session.participantIds ?? [], index) !== viewerWorld) return false;
+    const audience = session
+        ? groupMemoryParticipantsAtEvent(session, event)
+        : normalizeGroupMemoryParticipants(event.groupMemoryParticipantIds);
+    return audience === undefined || getRosterWorldId(audience, index) === viewerWorld;
+}
+
 export function normalizeGroupMemoryParticipants(value: unknown): string[] | undefined {
     return Array.isArray(value)
         ? [...new Set(value.filter((id): id is string => typeof id === "string" && !!id))]
@@ -84,8 +116,11 @@ export function groupMemoryParticipantsAtEvent(
         ?? snapshotGroupMemoryParticipants(session);
 }
 
-export function canRoleKnowGroupEvent(session: GroupMemorySession, event: GroupMemoryRecord, characterId: string): boolean {
-    return !session.isGroup || !!groupMemoryParticipantsAtEvent(session, event)?.includes(characterId);
+export function canRoleKnowGroupEvent(session: GroupMemorySession, event: GroupMemoryRecord, characterId: string, worldIndex?: CharacterWorldIndex): boolean {
+    return !session.isGroup || (
+        !!groupMemoryParticipantsAtEvent(session, event)?.includes(characterId)
+        && (!worldIndex || canGroupEventCrossWorldBoundary(session, event, worldIndex, [characterId]))
+    );
 }
 
 // A reconstructed batch can contain records originally posted to different
@@ -103,6 +138,7 @@ export function filterGroupMemoryHistory<T extends GroupMemoryRecord & { session
     history: readonly T[],
     sessions: readonly (GroupMemorySession & { id: string })[],
     characterIds: readonly string[],
+    worldIndex?: CharacterWorldIndex,
 ): T[] {
     const byId = new Map(sessions.filter(session => session.isGroup).map(session => [session.id, session]));
     return history.filter(event => {
@@ -110,6 +146,8 @@ export function filterGroupMemoryHistory<T extends GroupMemoryRecord & { session
         const audience = session
             ? groupMemoryParticipantsAtEvent(session, event)
             : normalizeGroupMemoryParticipants(event.groupMemoryParticipantIds);
+        if (worldIndex && (session || audience !== undefined)
+            && !canGroupEventCrossWorldBoundary(session, event, worldIndex, characterIds)) return false;
         return audience === undefined || characterIds.every(id => audience.includes(id));
     });
 }

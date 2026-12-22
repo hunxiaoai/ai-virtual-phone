@@ -14,7 +14,8 @@ import { emitChatPluginEvent, runChatPluginTransformSync } from "./chat-plugin-h
 import { parseAIResponse } from "./rich-message-parser";
 import { extractTextToolDirectiveText } from "./text-tool-protocol";
 
-import { groupMemoryParticipantsAtEvent, normalizeGroupMemoryParticipants, sharedGroupMemoryParticipants, snapshotGroupMemoryParticipants } from "./role-memory-scope";
+import { loadCharacterWorldGroups } from "./character-world-storage";
+import { buildCharacterWorldIndex, getRosterWorldId, canRoleKnowGroupEvent, groupMemoryParticipantsAtEvent, normalizeGroupMemoryParticipants, sharedGroupMemoryParticipants, snapshotGroupMemoryParticipants } from "./role-memory-scope";
 
 export const DEFAULT_VISION_IMAGE_PROMPT_LIMIT = 1;
 export const MAX_VISION_IMAGE_PROMPT_LIMIT = 20;
@@ -1101,6 +1102,9 @@ export function createOrGetSession(contactId: string): ChatSession {
 
 export function createGroupSession(groupName: string, participantIds: string[], options?: { isSpectator?: boolean }): ChatSession {
     const sessions = loadChatSessions();
+    if (participantIds.length && !getRosterWorldId(participantIds, buildCharacterWorldIndex(loadCharacterWorldGroups()))) {
+        throw new Error("群聊成员必须属于同一个世界。");
+    }
     const isSpectator = options?.isSpectator === true;
     const newSession: ChatSession = {
         id: `sess_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
@@ -2239,9 +2243,12 @@ export function getLatestCharacterStateValues(
 ): StateValue[] {
     if (!characterId) return [];
     const sessionsById = new Map(loadChatSessions().map(session => [session.id, session]));
+    const worldIndex = buildCharacterWorldIndex(loadCharacterWorldGroups());
     const candidates = _loadAllMessages()
         .filter(msg => {
             if (!isBeforeStateCutoff(msg, options?.before)) return false;
+            const sourceSession = sessionsById.get(msg.sessionId);
+            if (sourceSession?.isGroup && !canRoleKnowGroupEvent(sourceSession, msg, characterId, worldIndex)) return false;
             return getStateOwnerCharacterId(msg, sessionsById) === characterId;
         })
         .sort((a, b) => {

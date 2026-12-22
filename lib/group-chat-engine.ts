@@ -1,6 +1,8 @@
 // lib/group-chat-engine.ts
 // Group chat engine: single API call for all characters.
 
+import { loadCharacterWorldGroups } from "./character-world-storage";
+import { buildCharacterWorldIndex, getRosterWorldId, canGroupEventCrossWorldBoundary } from "./role-memory-scope";
 import { ChatSession, ChatMessage, loadChatAppSettings, createResponseBatchId, createResponseRoundId, createToolExecutionId, loadChatSessions, getLatestCharacterStateValues, isSessionStreamingEnabled } from "./chat-storage";
 import { extractTextToolDirectiveText } from "./text-tool-protocol";
 import type { ApiConfig, PresetConfig, RegexConfig } from "./settings-types";
@@ -298,6 +300,15 @@ async function buildGroupChatPromptMessages(
     const chars = loadCharacters();
     const charMap = new Map(chars.map(c => [c.id, c]));
     const participantIds = session.participantIds || [];
+    const worldIndex = buildCharacterWorldIndex(loadCharacterWorldGroups());
+    if (!getRosterWorldId(participantIds, worldIndex)) {
+        throw new ChatEngineError("此群聊包含不同世界或已移除的角色。请先整理角色归属；历史记录仍保留。");
+    }
+    // Keep same-world restricted events for scoped recall, but never cross-world ones.
+    const sessionsById = new Map(loadChatSessions().map(item => [item.id, item]));
+    history = history.filter(message => canGroupEventCrossWorldBoundary(
+        sessionsById.get(message.sessionId), message, worldIndex, participantIds,
+    ));
 
     const bindings = loadBindingConfig();
     const activeSlot = resolveBinding(bindings, undefined, "group_chat");

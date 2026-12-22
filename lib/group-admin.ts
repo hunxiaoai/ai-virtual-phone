@@ -4,6 +4,8 @@
 // Member keys: "self" = the user, otherwise characterId.
 
 import { ChatSession, loadChatSessions, saveChatSessions } from "./chat-storage";
+import { loadCharacterWorldGroups } from "./character-world-storage";
+import { buildCharacterWorldIndex, getRosterWorldId } from "./role-memory-scope";
 import { loadCharacters } from "./character-storage";
 
 export const GROUP_SELF_KEY = "self";
@@ -125,7 +127,7 @@ export function canGroupAdminAct(
             // Target must be an existing character not already in the group
             if (targetKey === GROUP_SELF_KEY) return false;
             if ((session.participantIds || []).includes(targetKey)) return false;
-            return true;
+            return Boolean(getRosterWorldId([...(session.participantIds || []), targetKey], buildCharacterWorldIndex(loadCharacterWorldGroups())));
         }
         default:
             return false;
@@ -254,7 +256,9 @@ export function applyGroupAdminAction(
         }
         case "invite": {
             const ids = session.participantIds || [];
-            if (!ids.includes(targetKey)) updates.participantIds = [...ids, targetKey];
+            if (!ids.includes(targetKey) && getRosterWorldId([...ids, targetKey], buildCharacterWorldIndex(loadCharacterWorldGroups()))) {
+                updates.participantIds = [...ids, targetKey];
+            }
             break;
         }
         case "mute": {

@@ -32,6 +32,7 @@ export const dbPutContacts=()=>{}, dbDeleteSession=()=>{}, dbReplaceContacts=()=
 `,
     'settings-storage': 'export const resolveUserIdentity=()=>({name:"User"});',
     'character-storage': 'export const loadCharacters=()=>[];',
+    'character-world-storage': 'export const loadCharacterWorldGroups=()=>f.worlds??[{id:"default",memberIds:["a","b","c"]}];',
     'kv-db': 'export const kvGet=k=>f.kv.get(k), kvSet=(k,v)=>f.kv.set(k,v), kvRemove=k=>f.kv.delete(k), registerKvMigration=()=>{}, registerDynamicPrefix=()=>{};',
     'chat-plugin-hooks': 'export const emitChatPluginEvent=()=>{}, runChatPluginTransformSync=(kind,value)=>value;',
     'rich-message-parser': 'export const parseAIResponse=()=>[];',
@@ -298,4 +299,27 @@ test('clearing a stored director direction preserves the generated story and its
     assert.equal(reloaded.assistantContent,saved.assistantContent);
     assert.equal(reloaded.summary,saved.summary);
     assert.deepEqual(offline.loadChatOfflineProjectionEntries('a').find(e=>e.id.endsWith(saved.id)),before);
+});
+
+test('world separation preserves old mixed records but blocks new mixed groups and cross-world offline recall',()=>{
+    const mixed=chat.createGroupSession('legacy mixed world',['a','c']);
+    const same=chat.createGroupSession('same world',['a','b']);
+    const old=turn(mixed.id,'old mixed world');
+    const oldMsg=push(mixed.id,'old mixed chat');
+    const good=turn(same.id,'same world memory');
+    f.worlds=[{id:'moon',memberIds:['a','b']},{id:'he',memberIds:['c']}];
+    try{
+        assert.throws(()=>chat.createGroupSession('blocked',['a','c']),/世界/);
+        assert.ok(find(mixed.id));
+        assert.ok(chat.loadChatMessages(mixed.id).some(m=>m.id===oldMsg.id));
+        assert.ok(offline.loadChatOfflineTurns(mixed.id).some(t=>t.id===old.id));
+        assert.ok(!offline.loadChatOfflineProjectionEntries('a').some(e=>e.id.endsWith(old.id)));
+        assert.ok(!offline.loadChatOfflineProjectionEntries('c').some(e=>e.id.endsWith(old.id)));
+        assert.ok(offline.loadChatOfflineProjectionEntries('b').some(e=>e.id.endsWith(good.id)));
+        change(mixed.id,['a','b']);
+        assert.ok(!offline.loadChatOfflineProjectionEntries('a').some(e=>e.id.endsWith(old.id)));
+        const fresh=turn(mixed.id,'new same world');
+        assert.ok(offline.loadChatOfflineProjectionEntries('b').some(e=>e.id.endsWith(fresh.id)));
+        assert.ok(!offline.loadChatOfflineProjectionEntries('c').some(e=>e.id.endsWith(fresh.id)));
+    }finally{delete f.worlds;}
 });

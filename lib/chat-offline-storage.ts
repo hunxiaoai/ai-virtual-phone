@@ -1,4 +1,5 @@
-import { canRoleKnowGroupEvent, normalizeGroupMemoryParticipants, snapshotGroupMemoryParticipants } from "./role-memory-scope";
+import { loadCharacterWorldGroups } from "./character-world-storage";
+import { buildCharacterWorldIndex, canRoleKnowGroupEvent, normalizeGroupMemoryParticipants, snapshotGroupMemoryParticipants } from "./role-memory-scope";
 import { loadChatSessions, type ChatSession } from "./chat-storage";
 import { formatChatTimestamp, type LLMMessage } from "./llm-prompt-assembler";
 import { kvGet, kvRemove, kvSet, registerDynamicPrefix } from "./kv-db";
@@ -230,10 +231,11 @@ export function loadChatOfflineProjectionEntries(
         return session.contactId === characterId;
     });
 
+    const worldIndex = buildCharacterWorldIndex(loadCharacterWorldGroups());
     const entries: ChatOfflineProjectionEntry[] = [];
     for (const session of sessions) {
         for (const turn of loadChatOfflineTurns(session.id)) {
-            if (!canRoleKnowGroupEvent(session, turn, characterId)) continue;
+            if (!canRoleKnowGroupEvent(session, turn, characterId, worldIndex)) continue;
             if (options?.afterTimestamp && turn.createdAt <= options.afterTimestamp) continue;
             const summaryText = compactProjectionText(stripOfflinePrivateFields(turn.summary, turn.thinkingTag), 700);
             // 无摘要不再丢掉整轮。只从已保存的正文取节选，不使用 rawText 或 reasoning。

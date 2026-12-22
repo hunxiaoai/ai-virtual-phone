@@ -5,7 +5,7 @@
 
 import { isReadingDiscussMessage, isSystemInstructionMessage, loadChatSessions, loadChatMessages, type ChatMessage } from "./chat-storage";
 import { buildGroupAdminBracketText } from "./group-admin";
-import { canRoleKnowGroupEvent, filterGroupMemoryHistory, isGroupMemoryEvent, mergeRoleMemoryEntries, roleMemoryEventKey } from "./role-memory-scope";
+import { buildCharacterWorldIndex, canRoleKnowGroupEvent, filterGroupMemoryHistory, isGroupMemoryEvent, mergeRoleMemoryEntries, roleMemoryEventKey } from "./role-memory-scope";
 import { loadMomentPosts, loadMomentComments } from "./moments-storage";
 import { loadCharacters } from "./character-storage";
 import { resolveUserIdentity } from "./settings-storage";
@@ -32,6 +32,7 @@ import { loadCheckPhoneProjectionEntries } from "./checkphone-storage";
 import { formatShoppingPaymentRequestHistory } from "./shopping-payment-request";
 import { loadCustomAppTimelineEntries } from "./custom-app-storage";
 import {
+    loadCharacterWorldGroups,
     canCharacterSeeMomentPost,
     getVisibleMomentCommentsForCharacter,
     getVisibleMomentLikesForCharacter,
@@ -184,12 +185,13 @@ export function loadNativeTimeline(
     // Include direct chat and all historically visible group events.
     const session = sessions.find(s => !s.isGroup && s.contactId === characterId);
     const groupSessions = sessions.filter(s => s.isGroup);
+    const worldIndex = buildCharacterWorldIndex(loadCharacterWorldGroups());
 
     // Process group sessions
     for (const gs of groupSessions) {
         const messages = loadChatMessages(gs.id);
         for (const msg of messages) {
-            if (!canRoleKnowGroupEvent(gs, msg, characterId)) continue;
+            if (!canRoleKnowGroupEvent(gs, msg, characterId, worldIndex)) continue;
             if (msg.isRetracted) continue;
             if (isPromptHiddenChatMessage(msg)) continue;
             if (options?.afterTimestamp && msg.createdAt <= options.afterTimestamp) continue;
@@ -1010,7 +1012,7 @@ export function prepareShortTermContext(
     const wbActivationContext = timeline.slice(-10).map(e => e.content).join("\n");
     const budget = memConfig.shortTermTokenBudget;
     const currentTag = getFeatureTag(appId);
-    const history = filterGroupMemoryHistory(options?.history ?? [], loadChatSessions(), [characterId]);
+    const history = filterGroupMemoryHistory(options?.history ?? [], loadChatSessions(), [characterId], buildCharacterWorldIndex(loadCharacterWorldGroups()));
     const memoryRecallContext = buildMemoryRecallContext(timeline, history);
     const characterName = loadCharacters().find(c => c.id === characterId)?.name ?? "角色";
     const wrapsCurrentHistory = appId === "chat" || appId === "group_chat" || appId === "story" || appId === "vn" || appId === "adventure";
@@ -1249,7 +1251,7 @@ export function prepareGroupShortTermContext(
 } {
     const uniqueCharacterIds = [...new Set(characterIds)];
     const rawHistory = history;
-    history = filterGroupMemoryHistory(history, loadChatSessions(), uniqueCharacterIds);
+    history = filterGroupMemoryHistory(history, loadChatSessions(), uniqueCharacterIds, buildCharacterWorldIndex(loadCharacterWorldGroups()));
     const sharedHistoryIds = new Set(history.map(msg => msg.id));
     // Preserve previously visible online events as scoped memory, not common
     // dialogue. Only reintroduce events from the supplied current history.

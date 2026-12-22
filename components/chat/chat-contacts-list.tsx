@@ -20,6 +20,8 @@ import { pinyin } from "pinyin-pro";
 import { kvSet } from "@/lib/kv-db";
 import { scrollElementWithinContainer } from "@/lib/dom-scroll";
 import { ChatFallbackAvatar } from "./chat-fallback-avatar";
+import { ChatWorldSelector, useChatWorldFilter } from "./chat-world-selector";
+import { ALL_CHAT_WORLDS, matchesChatWorld } from "@/lib/role-memory-scope";
 import {
     DEFAULT_MASCOT_AVATAR,
     getMascotSettingsSnapshot,
@@ -41,9 +43,11 @@ type ChatContactsListProps = {
 
 export function ChatContactsList({ onCloseApp, onSelectSession, onSelectMascot, pendingAddContactId, onPendingAddContactConsumed, onPendingAddContactBack }: ChatContactsListProps) {
     const [contacts, setContacts] = useState<(ChatContact & { char?: Character })[]>([]);
+    const worldFilter = useChatWorldFilter();
     const [contactFilter, setContactFilter] = useState("");
     const [latestPost, setLatestPost] = useState<Record<string, string>>({});
-    const [pendingRequests, setPendingRequests] = useState<FriendRequest[]>([]);
+    const [allPendingRequests, setPendingRequests] = useState<FriendRequest[]>([]);
+    const pendingRequests = allPendingRequests.filter(req => matchesChatWorld(req.characterId, worldFilter.selected, worldFilter.index));
     const [showRequestList, setShowRequestList] = useState(false);
     const [selectedRequest, setSelectedRequest] = useState<FriendRequest | null>(null);
     const [isProcessing, setIsProcessing] = useState(false);
@@ -130,9 +134,8 @@ export function ChatContactsList({ onCloseApp, onSelectSession, onSelectMascot, 
     /** Group contacts by pinyin initial */
     const { grouped, indexLetters } = useMemo(() => {
         const keyword = deferredContactFilter.trim().toLowerCase();
-        const filtered = keyword
-            ? contacts.filter(c => (c.char?.name || "").toLowerCase().includes(keyword))
-            : contacts;
+        const filtered = contacts.filter(c => matchesChatWorld(c.characterId, worldFilter.selected, worldFilter.index)
+            && (!keyword || (c.char?.name || "").toLowerCase().includes(keyword)));
         const map: Record<string, typeof contacts> = {};
         for (const c of filtered) {
             const letter = getInitial(c.char?.name || "");
@@ -146,7 +149,7 @@ export function ChatContactsList({ onCloseApp, onSelectSession, onSelectMascot, 
         });
         return { grouped: map, indexLetters: sorted };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [contacts, deferredContactFilter]);
+    }, [contacts, deferredContactFilter, worldFilter.selected, worldFilter.index]);
 
     const handleAccept = async (req: FriendRequest) => {
         setIsProcessing(true);
@@ -210,6 +213,7 @@ export function ChatContactsList({ onCloseApp, onSelectSession, onSelectMascot, 
                     <div className="flex items-center justify-between mb-4 mt-2">
                         <span className="ts-28 font-bold text-[var(--c-text-title)]">Contacts</span>
                     </div>
+                    <ChatWorldSelector {...worldFilter} />
                     <div className="chat-search-bar">
                         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="var(--c-icon)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
                         <input
@@ -244,7 +248,7 @@ export function ChatContactsList({ onCloseApp, onSelectSession, onSelectMascot, 
                     </div>
                 </div>
 
-                {mascotSettings.chatEnabled && (
+                {worldFilter.selected === ALL_CHAT_WORLDS && mascotSettings.chatEnabled && (
                     <div className="mb-3">
                         <div className="minimal-list-item" onClick={onSelectMascot}>
                             <div className="minimal-avatar-wrapper bg-white">
@@ -452,7 +456,7 @@ export function ChatContactsList({ onCloseApp, onSelectSession, onSelectMascot, 
                                     <button
                                         className="menu-item"
                                         onClick={() => {
-                                            const found = chars.find(c => c.wechatID === addQuery.trim() || c.id === addQuery.trim());
+                                            const found = chars.find(c => matchesChatWorld(c.id, worldFilter.selected, worldFilter.index) && (c.wechatID === addQuery.trim() || c.id === addQuery.trim()));
                                             setAddResult(found || null);
                                         }}
                                     >

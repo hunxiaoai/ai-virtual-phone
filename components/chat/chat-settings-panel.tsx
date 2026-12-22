@@ -618,7 +618,7 @@ export function ChatSettingsPanel({
     const inviteCandidates = session.isGroup
         ? loadChatContacts()
             .map(c => characters.find(ch => ch.id === c.characterId))
-            .filter((c): c is NonNullable<typeof c> => Boolean(c && !(session.participantIds || []).includes(c.id)))
+            .filter((c): c is NonNullable<typeof c> => Boolean(c && canGroupAdminAct(session, GROUP_SELF_KEY, "invite", c.id)))
         : [];
     const canInvite = session.isGroup && !session.isSpectator
         && getGroupRole(session, GROUP_SELF_KEY) !== "member";

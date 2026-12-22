@@ -46,7 +46,7 @@ const mock = {
     'group-admin': 'export const buildGroupAdminBracketText=()=>"";',
     'moments-storage': 'export const loadMomentPosts=()=>f.posts??[], loadMomentComments=id=>f.comments?.[id]??[];',
     'moments-comment-threading': 'export const buildTwoLevelMomentThreads=()=>[];',
-    'character-world-storage': 'export const canCharacterSeeMomentPost=()=>true, getVisibleMomentCommentsForCharacter=(post,id,comments)=>comments.filter(c=>!c.visibleTo||c.visibleTo.includes(id)), getVisibleMomentLikesForCharacter=(post,id,likes)=>likes.filter(l=>!l.visibleTo||l.visibleTo.includes(id));',
+    'character-world-storage': 'export const loadCharacterWorldGroups=()=>f.worlds??[{id:"default",memberIds:f.chars.map(c=>c.id)}]; export const canCharacterSeeMomentPost=()=>true, getVisibleMomentCommentsForCharacter=(post,id,comments)=>comments.filter(c=>!c.visibleTo||c.visibleTo.includes(id)), getVisibleMomentLikesForCharacter=(post,id,likes)=>likes.filter(l=>!l.visibleTo||l.visibleTo.includes(id));',
     'chat-share': 'export const formatXiaohongshuShareForPrompt=()=>"";',
     'shopping-payment-request': 'export const formatShoppingPaymentRequestHistory=()=>"";',
     'chat-offline-storage': `export const loadChatOfflineProjectionEntries=(id,options)=>f.offline.filter(e=>e.sessionId!==options?.excludeSessionId && f.sessions.some(s=>s.id===e.sessionId && (s.contactId===id||(e.groupMemoryParticipantIds??s.groupMemoryLegacyParticipantIds??s.participantIds)?.includes(id))));`,
@@ -251,4 +251,29 @@ test('offline current group preserves restricted old summaries, but not as commo
         assert.match(rendered(result),/仅以下角色知晓此记忆：A；[^\n]+\n[^\n]*old offline scope/);
         assert.doesNotMatch(rendered(result),/new offline scope|old full text/);
     } finally {sessions.pop(); f.offline.splice(-2);}
+});
+
+test('world isolation allows same-world recall and keeps mixed historical audiences out of prompts',()=>{
+    const f=globalThis.__roleMemoryFixture;
+    const group={id:'world-test',isGroup:true,groupName:'Moon',participantIds:['a','b']};
+    const other={id:'world-test-other',isGroup:true,participantIds:['a','b']};
+    sessions.push(group,other);
+    messages[group.id]=[
+        msg('mixed-history',group.id,'mixed world history',at(11),{groupMemoryParticipantIds:['a','c']}),
+        msg('same-history',group.id,'same world history',at(12),{groupMemoryParticipantIds:['a','b']})
+    ];
+    messages[other.id]=[msg('other-world-test',other.id,'current same world',at(13))];
+    f.worlds=[{id:'moon',memberIds:['a','b']},{id:'he',memberIds:['c','d','e','outsider']}];
+    try{
+        const a=loadNativeTimeline('a');
+        assert.ok(a.some(e=>e.id==='same-history'));
+        assert.ok(!a.some(e=>e.id==='mixed-history'||e.id==='1'||e.id==='2'));
+        assert.ok(a.some(e=>e.content.includes('private A fact')));
+        const context=groupContext(other.id,['a','b']);
+        assert.match(rendered(context),/same world history/);
+        assert.doesNotMatch(rendered(context),/mixed world history|shared A fact|shared B fact/);
+        const history=groupContext(group.id,['a','b']);
+        assert.deepEqual(history.truncatedHistory.map(e=>e.id),['same-history']);
+        assert.ok(!loadNativeTimeline('c').some(e=>e.id==='same-history'||e.id==='mixed-history'));
+    }finally{delete f.worlds;sessions.splice(-2);delete messages[group.id];delete messages[other.id];}
 });
