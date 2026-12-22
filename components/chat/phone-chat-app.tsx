@@ -237,6 +237,7 @@ export const PhoneChatApp = memo(function PhoneChatApp({ onClose, initialSession
     return (
         <div
             className="chat-app absolute inset-0 flex flex-col overflow-hidden z-10"
+            data-appearance-page={!activeSession && !activeMascot ? activeTab : undefined}
             {...(activeSession || activeMascot ? { "data-room-active": "" } : {})}
             {...(hideTabBar ? { "data-tabbar-hidden": "" } : {})}
         >
@@ -326,7 +327,7 @@ export const PhoneChatApp = memo(function PhoneChatApp({ onClose, initialSession
                 </div>
             ))}
             {activeMascot && (
-                <div className="chat-room-layer absolute inset-0">
+                <div className="chat-room-layer absolute inset-0" data-appearance-page="mascot">
                     <MascotChatRoom
                         onBack={() => setActiveMascot(false)}
                         onDeleted={() => setActiveMascot(false)}

@@ -87,9 +87,9 @@ export function SideStoryPanel({ onClose }: { onClose: () => void }) {
     }
 
     return (
-        <section className="flex h-full min-h-0 flex-col" style={{background: "var(--c-bg, var(--c-card))", color: "var(--c-text)", paddingBottom: "var(--chat-tabbar-height, 68px)"}}>
+        <section className="side-story-panel flex h-full min-h-0 flex-col" data-appearance-mode={active?.mode ?? (creating ? "create" : "list")} style={{background: "var(--c-bg, var(--c-card))", color: "var(--c-text)", paddingBottom: "var(--chat-tabbar-height, 68px)"}}>
             <header
-                className="flex shrink-0 items-center gap-3 px-4 py-3 border-b border-[var(--c-card-border)]"
+                className="side-story-header flex shrink-0 items-center gap-3 px-4 py-3 border-b border-[var(--c-card-border)]"
                 style={{ paddingTop: "calc(var(--page-header-safe-top, 48px) + 12px)" }}
             >
                 <button aria-label="返回" disabled={busy} onClick={back}><ArrowLeft size={22} /></button>
@@ -102,20 +102,20 @@ export function SideStoryPanel({ onClose }: { onClose: () => void }) {
             </header>
             {error && <p role="alert" className="mx-4 mt-3 rounded-lg border border-red-400 p-2 text-sm">{error}</p>}
             {active ? <>
-                <div className="flex-1 min-h-0 overflow-y-auto px-4 py-4 space-y-4">
+                <div className="side-story-content flex-1 min-h-0 overflow-y-auto px-4 py-4 space-y-4">
                     <p className="text-xs opacity-70">{active.roles.map(r => r.name).join("、")} · {active.user.name}</p>
-                    {active.premise && <div className="rounded-xl border border-[var(--c-card-border)] p-3 whitespace-pre-wrap break-words text-sm"><p className="mb-2 text-xs opacity-60">开场设定</p>{active.premise}</div>}
+                    {active.premise && <div className="side-story-premise rounded-xl border border-[var(--c-card-border)] p-3 whitespace-pre-wrap break-words text-sm"><p className="mb-2 text-xs opacity-60">开场设定</p>{active.premise}</div>}
                     {active.turns.map(turn => <div key={turn.id} className="space-y-3">
-                        <div className="ml-8 rounded-2xl border border-[var(--c-card-border)] bg-[var(--c-card)] p-3 whitespace-pre-wrap break-words text-sm">{turn.input}</div>
-                        <div className="mr-5 rounded-2xl bg-[var(--c-card)] p-3 whitespace-pre-wrap break-words text-sm leading-relaxed">{turn.reply}</div>
+                        <div className="side-story-user ml-8 rounded-2xl border border-[var(--c-card-border)] bg-[var(--c-card)] p-3 whitespace-pre-wrap break-words text-sm">{turn.input}</div>
+                        <div className="side-story-assistant mr-5 rounded-2xl bg-[var(--c-card)] p-3 whitespace-pre-wrap break-words text-sm leading-relaxed">{turn.reply}</div>
                     </div>)}
                     {!active.turns.length && <p className="text-center py-8 text-sm opacity-60">输入第一句话，开始独立剧情。</p>}
                 </div>
-                <form className="flex items-end gap-2 p-3 border-t border-[var(--c-card-border)]" onSubmit={e => {e.preventDefault(); void send();}}>
+                <form className="side-story-composer flex items-end gap-2 p-3 border-t border-[var(--c-card-border)]" onSubmit={e => {e.preventDefault(); void send();}}>
                     <textarea className={field + " min-w-0 flex-1"} rows={2} maxLength={8000} value={draft} disabled={busy} onChange={e=>setDraft(e.target.value)} placeholder="在番外中说些什么…" />
                     {busy ? <button type="button" className={action + " shrink-0 whitespace-nowrap"} onClick={()=>controller.current?.abort()}>停止</button> : <button className={action + " shrink-0 whitespace-nowrap"} disabled={!draft.trim()} type="submit">发送</button>}
                 </form>
-            </> : creating ? <form className="flex-1 overflow-y-auto p-4 space-y-4" onSubmit={e=>{e.preventDefault(); void create();}}>
+            </> : creating ? <form className="side-story-create flex-1 overflow-y-auto p-4 space-y-4" onSubmit={e=>{e.preventDefault(); void create();}}>
                 <label className="block text-sm">选择角色所在会话
                     <select className={field+" mt-2"} value={source} onChange={e=>setSource(e.target.value)} required disabled={busy}>
                         <option value="">请选择</option>
@@ -127,10 +127,10 @@ export function SideStoryPanel({ onClose }: { onClose: () => void }) {
                 <label className="block text-sm">开场设定（选填）<textarea className={field+" mt-2"} rows={5} maxLength={12000} value={premise} onChange={e=>setPremise(e.target.value)} disabled={busy} placeholder="在这里补充番外背景、关系或开场事件。" /></label>
                 <p className="text-xs opacity-70">仅复制角色与用户设定，不读取主线聊天、记忆、世界书或预设。使用已绑定的聊天 API；本版仅支持文本。</p>
                 <button type="submit" className={action+" w-full"} disabled={busy || !ready || !source || !title.trim()}>{busy ? "创建中…" : "创建番外"}</button>
-            </form> : <div className="flex-1 min-h-0 overflow-y-auto p-4 space-y-3">
+            </form> : <div className="side-story-list flex-1 min-h-0 overflow-y-auto p-4 space-y-3">
                 {!ready && !error && <p className="text-sm opacity-60">正在读取番外…</p>}
                 {ready && !stories.length && <div className="flex flex-col items-center gap-3 p-8 text-center"><BookOpen size={36}/><p>暂无番外</p><button className={action} onClick={()=>setCreating(true)}>新建番外</button></div>}
-                {stories.map(story => <button key={story.id} className="w-full rounded-xl bg-[var(--c-card)] border border-[var(--c-card-border)] p-4 text-left" onClick={() => {setSelected(story.id); setDraft(""); setError("");}}>
+                {stories.map(story => <button key={story.id} className="side-story-list-item w-full rounded-xl bg-[var(--c-card)] border border-[var(--c-card-border)] p-4 text-left" onClick={() => {setSelected(story.id); setDraft(""); setError("");}}>
                     <div className="font-semibold break-words">{story.title}</div>
                     <p className="mt-1 text-xs opacity-70">{story.mode === "online" ? "线上" : "线下"} · {story.roles.map(r=>r.name).join("、")} · {story.turns.length} 轮</p>
                 </button>)}

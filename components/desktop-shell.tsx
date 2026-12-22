@@ -1,5 +1,6 @@
 "use client";
 
+import { compilePageAppearance } from "@/lib/page-appearance";
 import { Component, memo, useCallback, useEffect, useInsertionEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ErrorInfo, type ReactNode } from "react";
 
 import { updateStatusBarTone } from "@/lib/bg-tone";
@@ -2049,6 +2050,20 @@ export function DesktopShell({ initialThemeProfile, initialThemeAssets }: Deskto
     // Always re-append to ensure it's the LAST stylesheet in <head>
     document.head.appendChild(node);
   }, [draftTheme.globalCustomCSS]);
+
+  // Page-scoped styles are separate from legacy global and session CSS.
+  useInsertionEffect(() => {
+    const id = "ai-phone-page-appearance";
+    const old = document.getElementById(id);
+    const safe = new URLSearchParams(window.location.search).get("appearance") === "off";
+    const css = safe ? "" : compilePageAppearance(draftTheme.pageAppearance);
+    if (!css) { old?.remove(); return; }
+    const node = old ?? document.createElement("style");
+    node.id = id;
+    node.textContent = css;
+    document.head.appendChild(node);
+    return () => node.remove();
+  }, [draftTheme.pageAppearance, draftTheme.globalCustomCSS, uploadedFontOverrideCSS]);
 
   // Uploaded fonts are an explicit global override. Keep this after user CSS.
   useInsertionEffect(() => {
@@ -4143,6 +4158,7 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
               ref={shellRef}
               className={activeApp ? "phone-shell app-open-shell" : "phone-shell"}
               data-ui="phone-screen"
+              data-appearance-page={!activeApp ? "desktop" : undefined}
               data-active-app={activeApp || ""}
               data-app={activeApp || ""}
               data-shadows={Number(draftTheme.cssOverrides["--desktop-global-shadow"] ?? (draftTheme.enableGlobalShadows ? "0.5" : "0")) > 0 ? "on" : "off"}
@@ -4691,12 +4707,12 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
                   </>
                 ) : (
                   <>
-                    <section className="phone-app-pane" style={activeApp === "dwelling" || activeApp === "xiaohongshu" || activeApp === "shopping" ? { display: "none" } : undefined}>
+                    <section className="phone-app-pane" data-appearance-page={activeApp && !["chat", "theme", "dwelling", "xiaohongshu", "shopping"].includes(activeApp) ? activeApp : undefined} style={activeApp === "dwelling" || activeApp === "xiaohongshu" || activeApp === "shopping" ? { display: "none" } : undefined}>
                       {renderAppBody()}
                     </section>
                     {/* DwellingApp stays mounted while generating — auto-unmounts when idle */}
                     {dwellingMounted && (
-                      <section className="phone-app-pane" style={activeApp !== "dwelling" ? { display: "none" } : undefined}>
+                      <section className="phone-app-pane" data-appearance-page={activeApp === "dwelling" ? "dwelling" : undefined} style={activeApp !== "dwelling" ? { display: "none" } : undefined}>
                         <DwellingApp
                           onClose={() => setActiveApp(null)}
                           visible={activeApp === "dwelling"}
@@ -4707,7 +4723,7 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
                   </>
                 )}
                 {xiaohongshuMounted && (
-                  <section className="phone-app-pane" style={activeApp !== "xiaohongshu" ? { display: "none" } : undefined}>
+                  <section className="phone-app-pane" data-appearance-page={activeApp === "xiaohongshu" ? "xiaohongshu" : undefined} style={activeApp !== "xiaohongshu" ? { display: "none" } : undefined}>
                     <XiaohongshuApp
                       onClose={handleCloseXiaohongshu}
                       onNotice={setNotice}
@@ -4723,7 +4739,7 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
                   </section>
                 )}
                 {shoppingMounted && (
-                  <section className="phone-app-pane" style={activeApp !== "shopping" ? { display: "none" } : undefined}>
+                  <section className="phone-app-pane" data-appearance-page={activeApp === "shopping" ? "shopping" : undefined} style={activeApp !== "shopping" ? { display: "none" } : undefined}>
                     <ShoppingApp
                       onClose={handleCloseShopping}
                       visible={activeApp === "shopping"}

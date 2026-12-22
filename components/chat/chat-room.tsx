@@ -5451,7 +5451,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
     } : undefined;
 
     return (
-        <div ref={wrapperRef} className={`session-${session.id} chat-room-wrapper page-shell inset-0 flex flex-col z-20`} style={chatRoomBackgroundStyle} {...(bgLoading ? { "data-loading": "" } : {})} {...(bgImageResolved ? { "data-has-bg-image": "" } : {})} {...(showSettings ? { "data-settings-open": "" } : {})}>
+        <div ref={wrapperRef} data-appearance-page={showSettings ? undefined : offlineMode ? "offline" : "online"} data-appearance-mode={session.isSpectator ? "spectator" : session.isGroup ? "group" : "private"} className={`session-${session.id} chat-room-wrapper page-shell inset-0 flex flex-col z-20`} style={chatRoomBackgroundStyle} {...(bgLoading ? { "data-loading": "" } : {})} {...(bgImageResolved ? { "data-has-bg-image": "" } : {})} {...(showSettings ? { "data-settings-open": "" } : {})}>
             {/* Custom CSS Injection for this session — scoped to prevent leaking */}
             {liveCSS && (
                 <SessionCustomCSS css={liveCSS} scope={`.session-${session.id}`} />
@@ -5601,7 +5601,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                                     {(turn.thinkingText || turn.reasoningText) && (
                                         <button
                                             type="button"
-                                            className="chat-reasoning-trigger"
+                                            className="chat-reasoning-trigger" data-appearance-part="reasoning"
                                             onClick={(e) => { e.stopPropagation(); setReasoningSheetText(turn.thinkingText || turn.reasoningText || null); }}
                                             aria-label="查看思考过程"
                                         >
@@ -5880,7 +5880,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                                     <div className="w-[40px] shrink-0" />
                                     <button
                                         type="button"
-                                        className="chat-reasoning-trigger"
+                                        className="chat-reasoning-trigger" data-appearance-part="reasoning"
                                         onClick={(e) => { e.stopPropagation(); setReasoningSheetText(renderMsg.reasoningText || null); }}
                                         aria-label="查看思考过程"
                                     >
@@ -6100,7 +6100,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                             )}
                             {/* Each avatar opens only this message's stored panel; portal avoids scroller clipping. */}
                             {hasFoldedPanel && expandedMonologueId === msg.id && wrapperRef.current && createPortal(
-                                <div className="modal-overlay chat-thought-overlay" data-ui="modal" role="dialog" aria-modal="true" aria-label="角色心声" onClick={e => { e.stopPropagation(); setExpandedThinkingId(null); }}>
+                                <div className="modal-overlay chat-thought-overlay" data-appearance-part="thought" data-ui="modal" role="dialog" aria-modal="true" aria-label="角色心声" onClick={e => { e.stopPropagation(); setExpandedThinkingId(null); }}>
                                     <div className="chat-thought-popover" onClick={e => e.stopPropagation()}>
                                         <div className="chat-thought-popover-header">
                                             <div>
@@ -6292,7 +6292,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
 
             {/* Settings Panel — portaled outside session-scoped CSS, preserves chat room mount */}
             {showSettings && wrapperRef.current?.parentElement && createPortal(
-                <div className="chat-settings-layer absolute inset-0 z-50">
+                <div className="chat-settings-layer absolute inset-0 z-50" data-appearance-page="chat-settings">
                     <ChatSettingsPanel
                         session={session}
                         onClose={() => {
@@ -6497,6 +6497,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                     role="dialog"
                     aria-modal="true"
                     aria-label="思考过程"
+                    data-appearance-part="reasoning"
                     onClick={() => setReasoningSheetText(null)}
                 >
                     <div className="modal-sheet chat-reasoning-sheet" onClick={(e) => e.stopPropagation()}>

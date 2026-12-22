@@ -15,6 +15,7 @@ import {
   Upload,
   Wallpaper,
 } from "lucide-react";
+import { PageAppearanceEditor } from "@/components/theme/page-appearance-editor";
 import CSSSchemeBar from "@/components/ui/css-scheme-picker";
 import { GlassIcon } from "@/components/ui/glass-icon";
 import { normalizeThemeProfile, resolveActiveIconSkins, DEFAULT_THEME_PROFILE, type ThemeProfile } from "@/lib/theme-types";
@@ -67,7 +68,8 @@ type ThemeSection =
   | "widgets"
   | "case"
   | "text"
-  | "css";
+  | "css"
+  | "page-css";
 
 type ThemeMenuItemSection = Exclude<ThemeSection, "menu"> | "transfer" | "reset";
 type WallpaperSliderField = "wallpaperOpacity" | "wallpaperBlur" | "wallpaperScale" | "wallpaperX" | "wallpaperY";
@@ -167,10 +169,11 @@ const SECTION_TITLES: Record<Exclude<ThemeSection, "menu">, string> = {
   widgets: "\u684C\u9762\u7EC4\u4EF6",
   case: "\u624B\u673A\u58F3",
   text: "\u6587\u5B57",
+  "page-css": "分页面美化",
   css: "CSS \u53D8\u91CF",
 };
 
-const THEME_SECTIONS = new Set<string>(["menu", "palette", "wallpaper", "icons", "widgets", "case", "text", "css"]);
+const THEME_SECTIONS = new Set<string>(["menu", "palette", "wallpaper", "icons", "widgets", "case", "text", "css", "page-css"]);
 
 function isThemeSection(value: string): value is ThemeSection {
   return THEME_SECTIONS.has(value);
@@ -385,6 +388,14 @@ export function PhoneThemeApp({
                     </div>
                     <span className="card-featured-chevron"><IconChevronRight /></span>
                   </button>
+                  <button className="app-card card-featured mt-2.5" type="button" onClick={() => setSection("page-css")}>
+                    <span className="card-icon card-icon-glass"><IconCode /></span>
+                    <div className="card-featured-body">
+                      <div className="card-featured-label">分页面美化</div>
+                      <div className="card-featured-desc">独立 CSS · 方案管理</div>
+                    </div>
+                    <span className="card-featured-chevron"><IconChevronRight /></span>
+                  </button>
                 </div>
               );
             })()}
@@ -436,6 +447,8 @@ export function PhoneThemeApp({
           />
         ) : section === "palette" ? (
           <PalettePresetPage draft={draft} onDraftChange={onDraftChange} onApply={onApply} onNotice={onNotice} />
+        ) : section === "page-css" ? (
+          <PageAppearanceEditor draft={draft} onApply={onApply} onNotice={onNotice} />
         ) : section === "css" ? (
           <GlobalCSSPage draft={draft} onDraftChange={onDraftChange} onApply={onApply} onNotice={onNotice} />
         ) : section === "icons" ? (

@@ -1,3 +1,4 @@
+import { emptyPageAppearance, normalizePageAppearance, type PageAppearance } from "@/lib/page-appearance";
 import type { DesktopIconId, IconId } from "@/lib/desktop-config";
 
 /* ═══════════════════════════════════════════
@@ -56,6 +57,7 @@ export type ThemeProfile = {
   cssOverrides: Record<string, string>;
   // 自定义 CSS
   globalCustomCSS: string;
+  pageAppearance: PageAppearance;
   // 桌面特效开关
   enableGlobalShadows: boolean;
   enableGlobalBorder: boolean;
@@ -182,6 +184,7 @@ export const DEFAULT_THEME_PROFILE: ThemeProfile = {
   statusBarDropPx: 0,
   cssOverrides: {},
   globalCustomCSS: "",
+  pageAppearance: emptyPageAppearance(),
   enableGlobalShadows: true,
   enableGlobalBorder: false,
   globalBorderColor: "#000000",
@@ -358,6 +361,7 @@ export function normalizeThemeProfile(raw: unknown): ThemeProfile {
 
   // ── Custom CSS ──
   base.globalCustomCSS = typeof source.globalCustomCSS === "string" ? source.globalCustomCSS as string : "";
+  base.pageAppearance = normalizePageAppearance(source.pageAppearance);
   
   // ── Desktop Effects ──
   base.enableGlobalShadows = typeof source.enableGlobalShadows === "boolean" ? source.enableGlobalShadows : true;
