@@ -222,7 +222,7 @@ export function ChatMessageList({ onCloseApp, activeSession, onSelectSession, on
             >
                 <div className="px-5 pt-5 pb-3">
                     <div className="flex items-center justify-between mb-4 mt-2">
-                        <span className="ts-28 font-bold text-[var(--c-text-title)]">Chats</span>
+                        <span className="ts-28 font-bold text-[var(--c-text-title)]">Wechat</span>
                     </div>
                     <ChatWorldSelector {...worldFilter} />
                     <div className="chat-search-bar">
