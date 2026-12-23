@@ -165,6 +165,72 @@ export function readThoughtSnapshot(raw?: string): ThoughtSnapshot | undefined {
   } catch { return undefined; }
 }
 
+// Manual edits target the historical snapshot, never the current scheme library.
+type NativeThoughtValue = { name: string; value: number };
+export type ThoughtEditableMetadata = {
+  statusPanel?: string;
+  innerMonologue?: string;
+  stateValues?: NativeThoughtValue[];
+  freshStateValues?: NativeThoughtValue[];
+  thoughtPanelEdited?: boolean;
+};
+export type ThoughtEditField = { key: string; label: string; value: string; kind: ThoughtFieldKind; min?: number; max?: number; maxLength?: number };
+export function editableThoughtFields(message: ThoughtEditableMetadata, ownerId: string): ThoughtEditField[] {
+  if (message.statusPanel?.startsWith(THOUGHT_SNAPSHOT_PREFIX)) {
+    const snapshot = readThoughtSnapshot(message.statusPanel);
+    if (!snapshot || snapshot.ownerId !== ownerId) return [];
+    return snapshot.fields.map(f => ({ key: f.id, label: f.name, value: String(f.value), kind: f.kind, min: f.min, max: f.max, maxLength: f.maxLength }));
+  }
+  const fields: ThoughtEditField[] = (message.freshStateValues ?? message.stateValues ?? []).map((f, i) => ({
+    key: `state-${i}`, label: f.name, value: String(f.value), kind: "number", min: 0, max: 100,
+  }));
+  if (message.statusPanel !== undefined) fields.push({ key: "native-panel", label: "状态栏内容", value: message.statusPanel, kind: "long", maxLength: Math.max(16000, message.statusPanel.length) });
+  if (message.innerMonologue !== undefined) fields.push({ key: "native-thought", label: "心声", value: message.innerMonologue, kind: "long", maxLength: Math.max(16000, message.innerMonologue.length) });
+  return fields;
+}
+export function thoughtEditFingerprint(message: ThoughtEditableMetadata): string {
+  return JSON.stringify([message.statusPanel, message.innerMonologue, message.stateValues, message.freshStateValues, message.thoughtPanelEdited]);
+}
+export function applyThoughtEdit(message: ThoughtEditableMetadata, ownerId: string, values: Record<string, string>): ThoughtEditableMetadata {
+  const fields = editableThoughtFields(message, ownerId);
+  if (!fields.length || Object.keys(values).length !== fields.length || fields.some(f => !Object.hasOwn(values, f.key))) throw new Error("心声栏目已变化，请关闭后重新打开");
+  const parsed = fields.map(f => {
+    const value = values[f.key];
+    if (typeof value !== "string") throw new Error(`${f.label}格式无效`);
+    if (f.kind === "number" || f.kind === "bar") {
+      const n = Number(value);
+      if (!value.trim() || !/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(value.trim()) || !Number.isFinite(n) || n < f.min! || n > f.max!) throw new Error(`${f.label}须在 ${f.min}–${f.max} 之间`);
+      return n;
+    }
+    if (value.length > f.maxLength!) throw new Error(`${f.label}最多 ${f.maxLength} 字`);
+    return value.trim();
+  });
+  const snapshot = readThoughtSnapshot(message.statusPanel);
+  if (snapshot) {
+    const next = { ...snapshot, fields: snapshot.fields.map((f, i) => ({ ...f, value: parsed[i] })) };
+    return { statusPanel: THOUGHT_SNAPSHOT_PREFIX + encodeURIComponent(JSON.stringify(next)), thoughtPanelEdited: true };
+  }
+  const patch: ThoughtEditableMetadata = { thoughtPanelEdited: true };
+  const states = message.freshStateValues ?? message.stateValues ?? [];
+  const editedStates = states.map((f, i) => ({ ...f, value: parsed[i] as number }));
+  if (states.length) {
+    const byName = new Map((message.stateValues ?? []).map(f => [f.name, f]));
+    editedStates.forEach(f => byName.set(f.name, f));
+    patch.stateValues = [...byName.values()];
+    if (message.freshStateValues !== undefined) patch.freshStateValues = editedStates;
+  }
+  fields.forEach((f, i) => {
+    if (f.key === "native-panel" || f.key === "native-thought") {
+      const value = parsed[i] as string;
+      // These wrappers are reserved by the raw batch reconstruction format.
+      if (/\[\/?(?:状态栏|内心)\]/.test(value)) throw new Error("请直接输入内容，不要添加状态栏或内心起止标记");
+      if (f.key === "native-panel") patch.statusPanel = value;
+      else patch.innerMonologue = value;
+    }
+  });
+  return patch;
+}
+
 export function thoughtSchemeInstruction(scheme: ThoughtScheme, ownerId: string, characterName: string, previous?: ThoughtSnapshot): string {
   const fields = scheme.fields.filter(f => f.enabled);
   const owner = JSON.stringify({ name: characterName, ownerId, schemeId: scheme.id });

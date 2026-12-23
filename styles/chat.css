@@ -7347,3 +7347,43 @@
 .chat-reasoning-sheet {
   border-radius: 24px 24px 0 0;
 }
+
+/* Compact, local thought editor; these hooks remain available to page CSS. */
+.chat-thought-actions {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+  margin-top: 12px;
+}
+.chat-thought-actions button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 36px;
+  padding: 7px 12px;
+  background: var(--c-input);
+  color: var(--c-text);
+  border-radius: 10px;
+  font-size: calc(12px * var(--app-text-scale, 1));
+}
+.chat-thought-actions button:disabled { opacity: .5; }
+.chat-thought-actions .chat-thought-save { background: var(--c-text); color: var(--c-panel); }
+.chat-thought-editor { display: flex; flex-direction: column; gap: 12px; font-size: calc(13px * var(--app-text-scale, 1)); }
+.chat-thought-editor label { display: flex; gap: 6px; min-width: 0; }
+.chat-thought-field-number { align-items: center; justify-content: space-between; }
+.chat-thought-field-number input { width: 90px; flex: 0 0 90px; text-align: right; }
+.chat-thought-field-text { flex-direction: column; }
+.chat-thought-editor small { color: var(--c-icon); font-size: .85em; }
+.chat-thought-editor input, .chat-thought-editor textarea {
+  color: var(--c-text);
+  background: var(--c-input);
+  border: 1px solid transparent;
+  border-radius: 9px;
+  padding: 9px 10px;
+  /* 16px prevents iOS Safari from automatically zooming on focus. */
+  font-size: max(16px, calc(13px * var(--app-text-scale, 1)));
+}
+.chat-thought-editor textarea { width: 100%; resize: vertical; }
+.chat-thought-editor input:focus, .chat-thought-editor textarea:focus { border-color: var(--c-icon); outline: none; }
+.chat-thought-edit-error { font-size: 12px; color: #c54b59; }

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { copyThoughtScheme, nativeThoughtScheme, stampThoughtOutput } from '../lib/thought-schemes.ts';
+import { copyThoughtScheme, nativeThoughtScheme, stampThoughtOutput, readThoughtSnapshot, editableThoughtFields, THOUGHT_FIELD_KINDS, newThoughtField } from '../lib/thought-schemes.ts';
 import { canRoleKnowGroupEvent, groupMemoryParticipantsAtEvent } from '../lib/role-memory-scope.ts';
 
 const at = '2026-01-01T12:00:00.000Z';
@@ -22,7 +22,10 @@ const f = globalThis.__groupMemoryStorage = {
 globalThis.window = new EventTarget();
 const mocks = {
     'chat-db': `
-export const chatDb={};
+export const chatDb={
+    messages:{get:async id=>structuredClone(f.messages.get(id)),put:async m=>{if(f.failThoughtWrite)throw Error("write failed");f.messages.set(m.id,structuredClone(m));}},
+    transaction:async (mode,table,fn)=>fn(),
+};
 export const initChatDb=async()=>({messages:structuredClone(f.originalMessages),sessions:structuredClone(f.original),contacts:[]});
 export const dbPutMessage=m=>f.messages.set(m.id,structuredClone(m));
 export const dbPutMessages=ms=>ms.forEach(dbPutMessage);
@@ -341,4 +344,61 @@ test('custom thought snapshots follow the exact role and scheme across allowed g
         assert.equal(chat.getLatestCharacterThoughtSnapshot("c",scheme.id),undefined);
         assert.equal(chat.getLatestCharacterThoughtSnapshot("a","other-scheme"),undefined);
     } finally {delete f.worlds;}
+});
+
+test('manual custom thought edit persists only the selected group carrier; stale and wrong-owner saves fail',async()=>{
+    const scheme=copyThoughtScheme(nativeThoughtScheme(),"manual");
+    const group=chat.createGroupSession("manual thought",["a","b"]);
+    const panel=(owner,n)=>stampThoughtOutput('[状态栏]'+JSON.stringify({ownerId:owner,schemeId:scheme.id,values:Object.fromEntries(scheme.fields.map(x=>[x.id,x.kind==="bar"?n:"old"]))})+'[/状态栏]正文',scheme,owner).match(/\[状态栏\]([\s\S]*?)\[\/状态栏\]/)[1];
+    const a=push(group.id,"A original",{role:"assistant",senderCharacterId:"a",rawResponseText:"unedited raw",responseBatchId:"same",statusPanel:panel("a",20),createdAt:"2026-12-22T01:00:00Z"});
+    const b=push(group.id,"B original",{role:"assistant",senderCharacterId:"b",rawResponseText:"B raw",statusPanel:panel("b",40),createdAt:"2026-12-22T01:00:01Z"});
+    const later=push(group.id,"A later",{role:"assistant",senderCharacterId:"a",statusPanel:panel("a",50),createdAt:"2026-12-22T01:00:02Z"});
+    const values=Object.fromEntries(editableThoughtFields(a,"a").map(x=>[x.key,x.kind==="bar"?"72":"手动修改"]));
+    await assert.rejects(chat.saveMessageThoughtEdit(a,"b",values),/消息已变化/);
+    await assert.rejects(chat.saveMessageThoughtEdit(a,"a",{...values,[scheme.fields[0].id]:"101"}),/之间/);
+    f.failThoughtWrite=true;
+    try { await assert.rejects(chat.saveMessageThoughtEdit(a,"a",values),/write failed/); } finally { delete f.failThoughtWrite; }
+    assert.deepEqual(f.messages.get(a.id),a);
+    const saved=await chat.saveMessageThoughtEdit(a,"a",values);
+    assert.equal(saved.thoughtPanelEdited,true);
+    assert.equal(readThoughtSnapshot(saved.statusPanel).fields[0].value,72);
+    assert.equal(readThoughtSnapshot(saved.statusPanel).fields[3].value,"手动修改");
+    assert.deepEqual({...saved,statusPanel:a.statusPanel,thoughtPanelEdited:undefined},{...a,thoughtPanelEdited:undefined});
+    assert.deepEqual(f.messages.get(a.id),saved);
+    assert.deepEqual(chat.loadChatMessages(group.id).find(m=>m.id===a.id),saved);
+    assert.deepEqual(f.messages.get(b.id),b);
+    assert.deepEqual(f.messages.get(later.id),later);
+    assert.equal(chat.getLatestCharacterThoughtSnapshot("a",scheme.id).fields[0].value,50);
+    await assert.rejects(chat.saveMessageThoughtEdit(a,"a",values),/消息已变化/);
+});
+test('manual native edit preserves inherited values, body and role ownership',async()=>{
+    const group=chat.createGroupSession("native edit",["a","b"]);
+    const original=push(group.id,"native original",{role:"assistant",senderCharacterId:"b",innerMonologue:"旧心声",statusPanel:"旧状态",stateValues:[{name:"好感",value:2},{name:"信任",value:99}],freshStateValues:[{name:"好感",value:2}],createdAt:"2026-12-23T01:00:00Z"});
+    const saved=await chat.saveMessageThoughtEdit(original,"b",{"state-0":"75.5","native-panel":"新状态","native-thought":"新心声"});
+    assert.equal(saved.content,original.content);
+    assert.equal(saved.innerMonologue,"新心声");
+    assert.equal(saved.statusPanel,"新状态");
+    assert.deepEqual(saved.stateValues,[{name:"好感",value:75.5},{name:"信任",value:99}]);
+    assert.deepEqual(saved.freshStateValues,[{name:"好感",value:75.5}]);
+    assert.deepEqual(chat.getLatestCharacterStateValues("b"),saved.stateValues);
+    assert.deepEqual(f.messages.get(original.id),saved);
+});
+
+test('private chat edits all custom kinds using historical bounds, even when scheme is no longer present',async()=>{
+    const session=chat.createOrGetSession("private-thought-owner");
+    const scheme=copyThoughtScheme(nativeThoughtScheme(),"private");
+    scheme.fields=THOUGHT_FIELD_KINDS.map((kind,i)=>({...newThoughtField(),kind,name:"field "+i,min:-10,max:20,maxLength:12}));
+    const values=Object.fromEntries(scheme.fields.map(f=>[f.id, f.kind==="bar"||f.kind==="number"?0:"旧"]));
+    const statusPanel=stampThoughtOutput('[状态栏]'+JSON.stringify({ownerId:session.contactId,schemeId:scheme.id,values})+'[/状态栏]hi',scheme,session.contactId).match(/\[状态栏\]([\s\S]*?)\[\/状态栏\]/)[1];
+    const orig=push(session.id,"private original",{role:"assistant",statusPanel,createdAt:"2026-12-23T02:00:00Z"});
+    const draft=Object.fromEntries(editableThoughtFields(orig,session.contactId).map(f=>[f.key,f.kind==="bar"||f.kind==="number"?"-4.5":"新内容"]));
+    await assert.rejects(chat.saveMessageThoughtEdit(orig,session.contactId,{...draft,[scheme.fields[2].id]:"x".repeat(13)}),/最多/);
+    await assert.rejects(chat.saveMessageThoughtEdit(orig,session.contactId,{...draft,[scheme.fields[0].id]:" "}),/之间/);
+    const saved=await chat.saveMessageThoughtEdit(orig,session.contactId,draft);
+    const snapshot=readThoughtSnapshot(f.messages.get(orig.id).statusPanel);
+    assert.deepEqual(snapshot.fields.map(f=>f.value),[-4.5,-4.5,"新内容","新内容","新内容"]);
+    assert.equal(snapshot.ownerId,session.contactId);
+    assert.equal(snapshot.schemeId,scheme.id);
+    assert.equal(saved.content,"private original");
+    assert.deepEqual(chat.getLatestCharacterThoughtSnapshot(session.contactId,scheme.id),snapshot);
 });

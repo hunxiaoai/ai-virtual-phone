@@ -14,6 +14,7 @@ import { PhotoInputModal, TextPhotoModal, VoiceRecordModal, RedPacketModal, Loca
 import { EmojiPanel, StickerPanel } from "./emoji-panel";
 import { StickerSearchSuggest } from "./sticker-search-suggest";
 import { readThoughtSnapshot } from "@/lib/thought-schemes";
+import { ThoughtPanelEditor } from "./thought-panel-editor";
 import { StateValuesPanel } from "./state-values-panel";
 import { generateChatCompletion, generateOfflineChatCompletion, flattenCompletionResult, ChatEngineError } from "@/lib/chat-engine";
 import { formatOfflineTurnXml as formatOfflineTurnXmlShared, buildOfflinePromptHistory as buildOfflinePromptHistoryShared } from "@/lib/offline-prompt-builder";
@@ -281,7 +282,9 @@ function isHiddenChatFlowMessage(msg: ChatMessage, displayContent?: string): boo
         && uiRole(msg) !== "system"
         && !msg.statusPanel
         && !msg.innerMonologue
-        && !msg.reasoningText;
+        && !msg.reasoningText
+        && !msg.thoughtPanelEdited
+        && !(msg.freshStateValues ?? msg.stateValues)?.length;
 }
 
 // ── Background generation tracking ──────────────────────────
@@ -476,6 +479,7 @@ type ContextMenuAnchor = {
 type RenderChatMessage = ChatMessage & {
     displayProjected?: boolean;
     displaySourceId?: string;
+    thoughtSourceId?: string;
 };
 
 type ScrollAnchorSnapshot = {
@@ -5121,7 +5125,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
         const batches = new Map<string, ChatMessage[]>();
         for (const msg of dedupedMessages) {
             if (msg.role !== "assistant" || !msg.responseBatchId || !msg.rawResponseText?.trim()) continue;
-            const key = `${msg.responseRoundId || ""}\x1f${msg.responseBatchId}\x1f${msg.rawResponseText}`;
+            const key = `${msg.responseRoundId || ""}\x1f${msg.senderCharacterId || ""}\x1f${msg.responseBatchId}\x1f${msg.rawResponseText}`;
             const batch = batches.get(key) || [];
             batch.push(msg);
             batches.set(key, batch);
@@ -5131,7 +5135,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
         const consumedBatchKeys = new Set<string>();
         for (const msg of dedupedMessages) {
             const batchKey = msg.role === "assistant" && msg.responseBatchId && msg.rawResponseText?.trim()
-                ? `${msg.responseRoundId || ""}\x1f${msg.responseBatchId}\x1f${msg.rawResponseText}`
+                ? `${msg.responseRoundId || ""}\x1f${msg.senderCharacterId || ""}\x1f${msg.responseBatchId}\x1f${msg.rawResponseText}`
                 : "";
             if (!batchKey) {
                 projected.push(msg);
@@ -5155,7 +5159,8 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
             const parts = normalizeDisplayParts(parsed.parts);
             // 面板投影到第一条能显示它的消息上（拍一拍/通话留痕是系统小字，没有面板入口）
             const displayMetaIdx = parts.findIndex(canCarryFoldedPanel);
-            const storedMeta = batch.find(m => m.statusPanel || m.innerMonologue || m.reasoningText || (m.stateValues && m.stateValues.length > 0));
+            const thoughtMeta = batch.find(m => m.thoughtPanelEdited || m.statusPanel || m.innerMonologue || (m.freshStateValues ?? m.stateValues)?.length);
+            const storedMeta = thoughtMeta ?? batch.find(m => m.reasoningText);
             let metaProjected = false;
             parts.forEach((part, index) => {
                 const base = batch[Math.min(index, batch.length - 1)] || batch[0];
@@ -5163,17 +5168,17 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                 const sourceId = base.id;
                 const id = index < batch.length ? sourceId : `${batch[0].id}__display_${index}`;
                 const isMetaSlot = index === displayMetaIdx;
-                const statusPanelHere = isMetaSlot ? (readThoughtSnapshot(storedMeta?.statusPanel) ? storedMeta?.statusPanel : parsed.statusPanel || storedMeta?.statusPanel) : undefined;
+                const statusPanelHere = isMetaSlot ? ((storedMeta?.thoughtPanelEdited || readThoughtSnapshot(storedMeta?.statusPanel)) ? storedMeta?.statusPanel : parsed.statusPanel || storedMeta?.statusPanel) : undefined;
                 // 面板从 storedMeta 挪到了别的槽位，戳要跟着面板走：光靠 ...base 展开会取到
                 // 槽位那条消息的戳（多半是空的），投影后状态栏就退回原生渲染了。
                 const statusRegionModeHere = isMetaSlot && statusPanelHere
                     ? (storedMeta?.statusRegionMode ?? base.statusRegionMode)
                     : undefined;
-                const innerMonologueHere = isMetaSlot ? (parsed.innerMonologue || storedMeta?.innerMonologue) : undefined;
-                const reasoningTextHere = isMetaSlot ? storedMeta?.reasoningText : undefined;
+                const innerMonologueHere = isMetaSlot ? (storedMeta?.thoughtPanelEdited ? storedMeta.innerMonologue : parsed.innerMonologue || storedMeta?.innerMonologue) : undefined;
+                const reasoningTextHere = isMetaSlot ? batch.find(m => m.reasoningText)?.reasoningText : undefined;
                 const stateValuesHere = isMetaSlot ? storedMeta?.stateValues : undefined;
                 const freshStateValuesHere = isMetaSlot ? storedMeta?.freshStateValues : undefined;
-                if (isMetaSlot && (statusPanelHere || innerMonologueHere || reasoningTextHere || (stateValuesHere && stateValuesHere.length > 0))) {
+                if (isMetaSlot && (storedMeta?.thoughtPanelEdited || statusPanelHere || innerMonologueHere || reasoningTextHere || (stateValuesHere && stateValuesHere.length > 0))) {
                     metaProjected = true;
                 }
                 // 语音条的 mediaData 里存着播放必需的状态（synthesizedFromText/voiceDuration），
@@ -5188,6 +5193,8 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                     content: part.content,
                     mediaType: part.mediaType,
                     mediaData,
+                    thoughtPanelEdited: isMetaSlot ? storedMeta?.thoughtPanelEdited : undefined,
+                    thoughtSourceId: isMetaSlot ? thoughtMeta?.id : undefined,
                     statusPanel: statusPanelHere,
                     statusRegionMode: statusRegionModeHere,
                     innerMonologue: innerMonologueHere,
@@ -5208,6 +5215,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                     mediaData: undefined,
                     displayProjected: true,
                     displaySourceId: storedMeta.id,
+                    thoughtSourceId: thoughtMeta?.id,
                 });
             }
         }
@@ -5373,14 +5381,14 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
         const nextMessages = allMsgs.slice(startIndex);
         const targetMsg = allMsgs[targetIndex];
         const batchKey = targetMsg?.role === "assistant" && targetMsg.responseBatchId && targetMsg.rawResponseText?.trim()
-            ? `${targetMsg.responseRoundId || ""}\x1f${targetMsg.responseBatchId}\x1f${targetMsg.rawResponseText}`
+            ? `${targetMsg.responseRoundId || ""}\x1f${targetMsg.senderCharacterId || ""}\x1f${targetMsg.responseBatchId}\x1f${targetMsg.rawResponseText}`
             : "";
         const fallbackMessageId = batchKey
             ? nextMessages.find(msg => (
                 msg.role === "assistant" &&
                 msg.responseBatchId &&
                 msg.rawResponseText?.trim() &&
-                `${msg.responseRoundId || ""}\x1f${msg.responseBatchId}\x1f${msg.rawResponseText}` === batchKey
+                `${msg.responseRoundId || ""}\x1f${msg.senderCharacterId || ""}\x1f${msg.responseBatchId}\x1f${msg.rawResponseText}` === batchKey
             ))?.id
             : undefined;
 
@@ -5845,7 +5853,9 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                     const visibleContent = getChatFlowVisibleContent(renderMsg, bubbleDisplayContent);
                     const isVisualMedia = isChatVisualMedia(renderMsg);
                     const hiddenEmpty = isHiddenChatFlowMessage(renderMsg, bubbleDisplayContent);
-                    const hasFoldedPanel = !!(renderMsg.statusPanel || renderMsg.innerMonologue);
+                    const hasFoldedPanel = !msg.isRetracted && !!(renderMsg.thoughtPanelEdited || renderMsg.statusPanel || renderMsg.innerMonologue || (renderMsg.freshStateValues ?? renderMsg.stateValues)?.length);
+                    const thoughtSource = hasFoldedPanel ? messages.find(m => m.id === (msg.displayProjected ? msg.thoughtSourceId : msg.id)) : undefined;
+                    const thoughtOwner = thoughtSource?.senderCharacterId || (!session.isGroup ? session.contactId : "");
                     const customThought = hasFoldedPanel ? readThoughtSnapshot(renderMsg.statusPanel) : undefined;
                     // 内心卡片只展示本轮实际输出的状态值；旧数据没有 freshStateValues 时回退到合并快照
                     const cardStateValues = msg.freshStateValues ?? msg.stateValues;
@@ -6112,6 +6122,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                                             <button type="button" className="chat-thought-close" onClick={() => setExpandedThinkingId(null)} aria-label="关闭心声"><X size={18} strokeWidth={1.8} /></button>
                                         </div>
                                         <div className="chat-thought-popover-body">
+                                            <ThoughtPanelEditor key={thoughtSource?.id || msg.id} message={thoughtSource ?? renderMsg} ownerId={thoughtSource && !thoughtSource.isRetracted && !thoughtSource.id.startsWith(TRANSIENT_MESSAGE_PREFIX) ? thoughtOwner : ""} onSaved={updated => setMessages(prev => prev.map(m => m.id === updated.id ? updated : m))}>
                                             {customThought ? (
                                                 <div className="chat-custom-thought flex flex-col gap-3" data-ui="thought-snapshot">
                                                     {customThought.fields.map(field => (
@@ -6140,7 +6151,7 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                                                     {renderMsg.statusPanel && (
                                                         msg.statusRegionMode === "custom" && statusRegionCfg.renderHtml.trim()
                                                             ? <CustomStatusFrame html={statusRegionCfg.renderHtml} raw={renderMsg.statusPanel} />
-                                                            : <BilingualTextBlock text={msg.displayProjected ? renderMsg.statusPanel : renderDisplayText(renderMsg.statusPanel, 6, false)} mode="markdown" defaultExpanded={session.collapseBilingualTranslation !== false ? false : true} />
+                                                            : <BilingualTextBlock text={msg.displayProjected || msg.thoughtPanelEdited ? renderMsg.statusPanel : renderDisplayText(renderMsg.statusPanel, 6, false)} mode="markdown" defaultExpanded={session.collapseBilingualTranslation !== false ? false : true} />
                                                     )}
                                                 </div>
                                             )}
@@ -6148,11 +6159,12 @@ export function ChatRoom({ session, onBack, onDeleted }: ChatRoomProps) {
                                                 <div className="chat-thought-card">
                                                     {cardStateValues && cardStateValues.length > 0 && <StateValuesPanel stateValues={cardStateValues} />}
                                                     <div className="chat-thought-body">
-                                                        <BilingualTextBlock text={msg.displayProjected ? renderMsg.innerMonologue : renderDisplayText(renderMsg.innerMonologue, 6, false)} mode="markdown" defaultExpanded={session.collapseBilingualTranslation !== false ? false : true} />
+                                                        <BilingualTextBlock text={msg.displayProjected || msg.thoughtPanelEdited ? renderMsg.innerMonologue : renderDisplayText(renderMsg.innerMonologue, 6, false)} mode="markdown" defaultExpanded={session.collapseBilingualTranslation !== false ? false : true} />
                                                     </div>
                                                 </div>
                                             )}
                                             </>}
+                                            </ThoughtPanelEditor>
                                         </div>
                                     </div>
                                 </div>,

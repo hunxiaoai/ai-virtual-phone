@@ -1,4 +1,4 @@
-import { readThoughtSnapshot, type ThoughtSnapshot } from "./thought-schemes";
+import { readThoughtSnapshot, applyThoughtEdit, thoughtEditFingerprint, type ThoughtSnapshot } from "./thought-schemes";
 // lib/chat-storage.ts
 
 import {
@@ -244,6 +244,7 @@ export type ChatMessage = {
         appHistoryRole?: ChatMessageRole;
     };
     isTyping?: boolean; // temporary flag for UI rendering
+    thoughtPanelEdited?: boolean; // Manual snapshot wins over display-only regex projection.
     statusPanel?: string; // AI display-only status content from [状态栏] tags
     statusRegionMode?: "custom"; // 该消息生成时会话处于自定义状态栏模式（缺省=原生渲染）
     innerMonologue?: string; // AI inner monologue content from [内心] tags
@@ -1857,6 +1858,33 @@ export function updateChatMessage(
     return updated;
 }
 
+/** Persist only the selected message's thought metadata. Do not regenerate or
+ * replace bubbles, change timestamps, or rewrite the source model response. */
+export async function saveMessageThoughtEdit(
+    expected: ChatMessage, ownerId: string, values: Record<string, string>,
+): Promise<ChatMessage> {
+    const source = _sessionsCache.find(s => s.id === expected.sessionId);
+    const matches = (message: ChatMessage | undefined): message is ChatMessage => !!message
+        && message.id === expected.id && message.sessionId === expected.sessionId
+        && message.role === "assistant" && !message.isRetracted && !message.isTyping
+        && !!source && !!ownerId && (message.senderCharacterId || (!source.isGroup ? source.contactId : "")) === ownerId
+        && thoughtEditFingerprint(message) === thoughtEditFingerprint(expected);
+    const cached = _messagesCache.find(m => m.id === expected.id);
+    if (!matches(cached)) throw new Error("消息已变化，请关闭后重新打开");
+    const patch = applyThoughtEdit(cached, ownerId, values);
+    await chatDb.transaction("rw", chatDb.messages, async () => {
+        const stored = await chatDb.messages.get(expected.id);
+        if (!matches(stored) || !matches(_messagesCache.find(m => m.id === expected.id))) throw new Error("消息已变化，请关闭后重新打开");
+        await chatDb.messages.put({ ...stored, ...patch });
+    });
+    const idx = _messagesCache.findIndex(m => m.id === expected.id);
+    if (idx < 0 || !matches(_messagesCache[idx])) throw new Error("消息已变化，请重新打开");
+    // Keep any unrelated in-memory updates that took place during the transaction.
+    const updated = { ..._messagesCache[idx], ...patch };
+    _messagesCache[idx] = updated;
+    return updated;
+}
+
 function replacePhotoDirectiveDescription(
     text: string | undefined,
     oldDescription: string,
@@ -1974,6 +2002,7 @@ export function replaceMessageWithParts(
             rawResponseText: original.rawResponseText,
             responseRoundId: original.responseRoundId,
             editableResponseText: original.editableResponseText,
+            thoughtPanelEdited: i === 0 ? original.thoughtPanelEdited : undefined,
             statusPanel: i === 0 ? original.statusPanel : undefined,
             innerMonologue: i === 0 ? original.innerMonologue : undefined,
             reasoningText: i === 0 ? original.reasoningText : undefined,
